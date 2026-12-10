@@ -37,8 +37,11 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         val full = "$title $text".trim()
         if (full.isEmpty()) return
 
+        val amount = parseAmount(full) ?: return
+
         val p = Prefs.get(this)
-        // simpan notifikasi terakhir (lokal saja) supaya mudah memilih paket di layar utama
+        // Hanya simpan kandidat pembayaran berisi nominal Rp. Notifikasi lain
+        // tidak boleh menimpa paket merchant yang sedang dicari pengguna.
         p.edit().putString("lastPkg", sbn.packageName).putString("lastText", full).apply()
 
         val pkgs = (p.getString("pkg", "") ?: "").split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -46,8 +49,6 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
 
         val keys = (p.getString("keyword", "") ?: "").split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         if (keys.isNotEmpty() && keys.none { full.lowercase().contains(it) }) return
-
-        val amount = parseAmount(full) ?: return
 
         val now = System.currentTimeMillis()
         val k = sbn.packageName + "|" + full

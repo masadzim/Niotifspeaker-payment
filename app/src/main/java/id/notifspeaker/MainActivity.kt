@@ -38,7 +38,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
 
-        root.addView(label("Notifikasi terakhir yang terbaca (kirim 1 transaksi dulu):"))
+        root.addView(label("Kandidat pembayaran terakhir berisi nominal Rp (kirim 1 transaksi dulu):"))
         tvLast = TextView(this)
         root.addView(tvLast)
         root.addView(btn("Pakai paket ini sebagai filter") {
@@ -47,7 +47,7 @@ class MainActivity : Activity() {
         })
 
         root.addView(label("Paket aplikasi merchant (pisahkan koma bila lebih dari satu)"))
-        etPkg = edit(p.getString("pkg", "") ?: "", "contoh: com.xxx.merchant"); root.addView(etPkg)
+        etPkg = edit(p.getString("pkg", "com.bca.msb") ?: "com.bca.msb", "contoh: com.bca.msb"); root.addView(etPkg)
 
         root.addView(label("Kata kunci (opsional, pisahkan koma, kosong = semua notifikasi berisi Rp)"))
         etKey = edit(p.getString("keyword", "") ?: "", "contoh: diterima,masuk"); root.addView(etKey)
