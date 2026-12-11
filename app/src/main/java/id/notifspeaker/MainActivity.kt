@@ -15,6 +15,7 @@ class MainActivity : Activity() {
     private lateinit var etPrefix: EditText
     private lateinit var etSuffix: EditText
     private lateinit var tvLast: TextView
+    private lateinit var tvStatus: TextView
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -38,9 +39,12 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
 
-        root.addView(label("Kandidat pembayaran terakhir berisi nominal Rp (kirim 1 transaksi dulu):"))
+        root.addView(label("Notifikasi merchant terakhir (kirim 1 transaksi dulu):"))
         tvLast = TextView(this)
         root.addView(tvLast)
+        root.addView(label("Status pemrosesan terakhir:"))
+        tvStatus = TextView(this)
+        root.addView(tvStatus)
         root.addView(btn("Pakai paket ini sebagai filter") {
             val lp = p.getString("lastPkg", "") ?: ""
             if (lp.isNotEmpty()) etPkg.setText(lp)
@@ -83,6 +87,7 @@ class MainActivity : Activity() {
         val p = Prefs.get(this)
         val lp = p.getString("lastPkg", null)
         tvLast.text = if (lp == null) "(belum ada)" else lp + "\n" + p.getString("lastText", "")
+        tvStatus.text = p.getString("lastStatus", "(belum ada)")
     }
 
     override fun onDestroy() { tts?.shutdown(); super.onDestroy() }
