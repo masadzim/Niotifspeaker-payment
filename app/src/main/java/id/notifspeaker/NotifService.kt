@@ -33,12 +33,22 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
     }
 
     override fun onDestroy() {
+        connected = false
+        instance = null
         tts?.shutdown()
         super.onDestroy()
     }
 
+    override fun onListenerDisconnected() {
+        connected = false
+        instance = null
+        super.onListenerDisconnected()
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        connected = true
+        instance = this
         // ambil notifikasi merchant yang sempat masuk sebelum listener tersambung
         try { scanActiveMerchantNotifications(120_000L) } catch (e: Exception) { }
     }
@@ -48,6 +58,14 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             val pkg = sbn.packageName
             if (pkg == packageName) return
             val n = sbn.notification
+
+            // penghitung: bukti listener benar-benar menerima notifikasi (dari aplikasi apa pun)
+            val sp = Prefs.get(this)
+            sp.edit()
+                .putInt("seenCount", sp.getInt("seenCount", 0) + 1)
+                .putString("seenLast", pkg + " @ " +
+                    java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(java.util.Date()))
+                .apply()
 
             if (!isConfiguredMerchant(pkg)) {
                 // simpan kandidat (lokal saja) supaya paket mudah dipilih di layar utama
@@ -89,18 +107,22 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         val notifKey = listOf(
             sbn.packageName, sbn.id.toString(), sbn.tag ?: "", sbn.postTime.toString(), amount.toString()
         ).joinToString("|")
-        if (p.getString("lastNotificationKey", "") == notifKey) return // notifikasi yang sama
+        // daftar notifikasi yang sudah diproses (penting untuk notifikasi GROUP:
+        // saat ringkasan group diperbarui, anak lama tidak boleh dibacakan lagi)
+        val seenKeys = (p.getString("spokenKeys", "") ?: "").split("\n").filter { it.isNotEmpty() }
+        if (notifKey in seenKeys) return
+        val newSeen = (seenKeys + notifKey).takeLast(40).joinToString("\n")
 
         val now = System.currentTimeMillis()
         val amountKey = sbn.packageName + "|" + amount + "|" + text
         val lastAt = p.getLong("lastAmountAt", 0L)
         if (p.getString("lastAmountKey", "") == amountKey && now - lastAt < 15_000L) {
-            p.edit().putString("lastNotificationKey", notifKey).apply()
+            p.edit().putString("spokenKeys", newSeen).apply()
             saveStatus("Duplikat transaksi yang sama, tidak diucapkan lagi")
             return
         }
         p.edit()
-            .putString("lastNotificationKey", notifKey)
+            .putString("spokenKeys", newSeen)
             .putString("lastAmountKey", amountKey)
             .putLong("lastAmountAt", now)
             .apply()
@@ -129,6 +151,29 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             .filter { it.second.isNotEmpty() }
             .sortedBy { it.first.postTime }
             .forEach { processMerchantNotification(it.first, it.second) }
+    }
+
+    /**
+     * Dipakai tombol "Tes suara": ambil nominal dari notifikasi merchant yang SUDAH ADA
+     * (termasuk yang tampil di dalam group). Kalau tidak ada, pakai [fallback].
+     */
+    fun testFromExisting(fallback: Long): String {
+        val active: List<StatusBarNotification> =
+            try { activeNotifications?.toList() ?: emptyList() } catch (e: Exception) { emptyList() }
+        var foundAmount: Long? = null
+        for (sbn in active.filter { isConfiguredMerchant(it.packageName) && !isGroupSummary(it.notification) }
+            .sortedByDescending { it.postTime }) {
+            val a = parseAmount(notificationText(sbn.notification))
+            if (a != null) { foundAmount = a; break }
+        }
+        val amount = foundAmount ?: fallback
+        val p = Prefs.get(this)
+        val prefix = p.getString("prefix", "Pembayaran diterima") ?: ""
+        val suffix = p.getString("suffix", "Matur nuwun kak") ?: ""
+        val say = "$prefix $amount rupiah. $suffix".trim()
+        if (ready) speakNow(say) else pendingSpeech.addLast(say)
+        return if (foundAmount != null) "Diambil dari notifikasi Merchant BCA yang ada: Rp $amount"
+        else "Tidak ada notifikasi merchant aktif, memakai nominal cadangan: Rp $amount"
     }
 
     private fun speakNow(text: String) {
@@ -202,6 +247,10 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
     }
 
     companion object {
+        /** true bila sistem Android sedang menyambungkan listener ini */
+        @Volatile var connected = false
+        @Volatile var instance: NotifService? = null
+
         private val AMOUNT_RE =
             Regex("""(?:Rp\.?|IDR)\s*([0-9][0-9.,]*)\s*(ribu|rb|juta|jt)?""", RegexOption.IGNORE_CASE)
         private val CANDIDATE_RE = Regex("""(?:Rp\.?|IDR)\s*[0-9]""", RegexOption.IGNORE_CASE)

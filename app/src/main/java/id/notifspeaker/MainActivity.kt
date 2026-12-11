@@ -16,6 +16,8 @@ class MainActivity : Activity() {
     private lateinit var etPrefix: EditText
     private lateinit var etSuffix: EditText
     private lateinit var tvAccess: TextView
+    private lateinit var tvListener: TextView
+    private lateinit var etNominal: EditText
     private lateinit var tvLast: TextView
     private lateinit var tvStatus: TextView
     private var tts: TextToSpeech? = null
@@ -36,11 +38,15 @@ class MainActivity : Activity() {
         }
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
 
-        root.addView(TextView(this).apply { text = "Notif Speaker 1.4"; textSize = 22f })
+        root.addView(TextView(this).apply { text = "Notif Speaker 1.6"; textSize = 22f })
 
         root.addView(label("Status akses notifikasi:"))
         tvAccess = TextView(this).apply { textSize = 16f }
         root.addView(tvAccess)
+
+        root.addView(label("Status listener (apakah benar-benar menerima notifikasi):"))
+        tvListener = TextView(this).apply { textSize = 16f }
+        root.addView(tvListener)
 
         root.addView(btn("1. Aktifkan akses notifikasi") {
             open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -92,20 +98,39 @@ class MainActivity : Activity() {
                 .apply()
             Toast.makeText(this, "Tersimpan", Toast.LENGTH_SHORT).show()
         })
-        root.addView(btn("Tes suara") {
-            val say = etPrefix.text.toString() + " 15000 rupiah. " + etSuffix.text.toString()
-            if (!ttsReady) {
-                Toast.makeText(this, "Mesin suara (TTS) belum siap / belum terpasang", Toast.LENGTH_LONG).show()
+        root.addView(label("Nominal cadangan (dipakai hanya bila tidak ada notifikasi merchant di bar notifikasi)"))
+        etNominal = edit(p.getString("testAmount", "15000") ?: "15000", "contoh: 15000")
+        etNominal.inputType = InputType.TYPE_CLASS_NUMBER
+        root.addView(etNominal)
+        root.addView(btn("Tes suara (ambil dari notifikasi yang ada)") {
+            val fallback = etNominal.text.toString().filter { it.isDigit() }.toLongOrNull() ?: 15000L
+            p.edit().putString("testAmount", fallback.toString()).apply()
+            val svc = NotifService.instance
+            if (svc != null) {
+                // lewat service = tes jalur yang sama dengan notifikasi asli
+                val info = svc.testFromExisting(fallback)
+                Toast.makeText(this, "Listener TERHUBUNG ✔\n" + info, Toast.LENGTH_LONG).show()
             } else {
-                if (!ttsLangOk) {
-                    Toast.makeText(
-                        this,
-                        "Suara bahasa Indonesia belum terpasang. Pasang di Pengaturan → Teks-ke-ucapan",
-                        Toast.LENGTH_LONG
-                    ).show()
+                Toast.makeText(
+                    this,
+                    "Listener BELUM terhubung ✘ — matikan lalu hidupkan lagi akses notifikasi.\nSuara di bawah hanya tes TTS.",
+                    Toast.LENGTH_LONG
+                ).show()
+                val say = etPrefix.text.toString() + " " + fallback + " rupiah. " + etSuffix.text.toString()
+                if (!ttsReady) {
+                    Toast.makeText(this, "Mesin suara (TTS) belum siap / belum terpasang", Toast.LENGTH_LONG).show()
+                } else {
+                    if (!ttsLangOk) {
+                        Toast.makeText(
+                            this,
+                            "Suara bahasa Indonesia belum terpasang. Pasang di Pengaturan → Teks-ke-ucapan",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    tts?.speak(say, TextToSpeech.QUEUE_FLUSH, null, "test")
                 }
-                tts?.speak(say, TextToSpeech.QUEUE_FLUSH, null, "test")
             }
+            refreshStatus()
         })
 
         setContentView(ScrollView(this).apply { addView(root) })
@@ -120,8 +145,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        refreshStatus()
+    }
+
+    private fun refreshStatus() {
         val p = Prefs.get(this)
         tvAccess.text = if (accessEnabled()) "AKTIF ✔" else "BELUM aktif ✘ (ketuk tombol 1)"
+        val seen = p.getInt("seenCount", 0)
+        tvListener.text = (if (NotifService.connected) "TERHUBUNG ✔" else "BELUM terhubung ✘") +
+            "\nNotifikasi terlihat: " + seen +
+            (if (seen > 0) "\nTerakhir: " + p.getString("seenLast", "") else "")
         val lp = p.getString("lastPkg", null)
         tvLast.text = if (lp == null) "(belum ada)" else lp + "\n" + p.getString("lastText", "")
         tvStatus.text = p.getString("lastStatus", "(belum ada)")
