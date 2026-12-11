@@ -5,37 +5,31 @@ import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
-import java.util.ArrayDeque
 import java.util.Locale
 
 class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ready = false
-    private val pendingSpeech = ArrayDeque<String>()
+    private val pendingSpeech = java.util.ArrayDeque<String>()
 
     override fun onCreate() {
         super.onCreate()
         tts = TextToSpeech(this, this)
     }
 
-    override fun onListenerConnected() {
-        super.onListenerConnected()
-        // Bila listener baru tersambung sesudah transaksi masuk, ambil
-        // notifikasi merchant aktif yang masih sangat baru. Dedupe persisten
-        // mencegah notifikasi lama diucapkan ulang.
-        scanActiveMerchantNotifications(maxAgeMs = 120_000)
-    }
-
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.setLanguage(Locale("id", "ID"))
-            ready = true
-            while (pendingSpeech.isNotEmpty()) {
-                speakNow(pendingSpeech.removeFirst())
-            }
-        } else {
+        if (status != TextToSpeech.SUCCESS) {
             saveStatus("TTS gagal dimulai (status $status)")
+            return
         }
+        val r = tts?.setLanguage(Locale("id", "ID"))
+        if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+            // suara Indonesia belum terpasang -> tetap bersuara pakai bahasa default
+            tts?.setLanguage(Locale.getDefault())
+            saveStatus("Suara bahasa Indonesia belum terpasang, memakai bahasa default")
+        }
+        ready = true
+        while (pendingSpeech.isNotEmpty()) speakNow(pendingSpeech.removeFirst())
     }
 
     override fun onDestroy() {
@@ -43,202 +37,180 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         super.onDestroy()
     }
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        // ambil notifikasi merchant yang sempat masuk sebelum listener tersambung
+        try { scanActiveMerchantNotifications(120_000L) } catch (e: Exception) { }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (!isConfiguredMerchant(sbn.packageName)) return
+        try {
+            val pkg = sbn.packageName
+            if (pkg == packageName) return
+            val n = sbn.notification
 
-        if (isGroupSummary(sbn.notification)) {
-            // Merchant BCA mengirim ringkasan grup tanpa teks sesudah
-            // notifikasi transaksi. Ringkasan itu tidak boleh menimpa
-            // kandidat/status, tetapi menjadi pemicu untuk memeriksa
-            // notifikasi anak aktif bila anaknya terlewat.
-            scanActiveMerchantNotifications(maxAgeMs = 120_000)
-            return
+            if (!isConfiguredMerchant(pkg)) {
+                // simpan kandidat (lokal saja) supaya paket mudah dipilih di layar utama
+                val t = notificationText(n)
+                if (t.isNotEmpty() && CANDIDATE_RE.containsMatchIn(t)) saveCandidate(pkg, t)
+                return
+            }
+            if (isGroupSummary(n)) { scanActiveMerchantNotifications(120_000L); return }
+            val text = notificationText(n)
+            if (text.isEmpty()) { scanActiveMerchantNotifications(120_000L); return }
+            processMerchantNotification(sbn, text)
+        } catch (e: Exception) {
+            saveStatus("Error: ${e.javaClass.simpleName}: ${e.message}")
         }
-
-        val full = notificationText(sbn.notification)
-        if (full.isEmpty()) {
-            scanActiveMerchantNotifications(maxAgeMs = 120_000)
-            return
-        }
-
-        processMerchantNotification(sbn, full)
     }
 
-    private fun scanActiveMerchantNotifications(maxAgeMs: Long) {
-        val now = System.currentTimeMillis()
-        val candidates = try {
-            activeNotifications?.toList().orEmpty()
-        } catch (_: Exception) {
-            emptyList()
-        }
+    // ---------------------------------------------------------------- proses
 
-        candidates
-            .asSequence()
-            .filter { isConfiguredMerchant(it.packageName) }
-            .filter { !isGroupSummary(it.notification) }
-            .filter { now - it.postTime in 0..maxAgeMs }
-            .map { it to notificationText(it.notification) }
-            .filter { (_, text) -> text.isNotEmpty() && parseAmount(text) != null }
-            .sortedBy { (sbn, _) -> sbn.postTime }
-            .forEach { (sbn, text) -> processMerchantNotification(sbn, text) }
-    }
-
-    private fun processMerchantNotification(sbn: StatusBarNotification, full: String) {
+    private fun processMerchantNotification(sbn: StatusBarNotification, text: String) {
         val p = Prefs.get(this)
-        saveCandidate(sbn.packageName, full)
+        saveCandidate(sbn.packageName, text)
 
-        val amount = parseAmount(full)
+        val amount = parseAmount(text)
         if (amount == null) {
             saveStatus("Ditolak: nominal tidak ditemukan pada notifikasi merchant")
             return
         }
 
         val keys = (p.getString("keyword", "") ?: "")
-            .split(",")
-            .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() }
-        if (keys.isNotEmpty() && keys.none { full.lowercase().contains(it) }) {
-            saveStatus("Ditolak: kata kunci tidak ditemukan")
-            return
+            .split(",").map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+        if (keys.isNotEmpty()) {
+            val low = text.lowercase(Locale.ROOT)
+            if (keys.none { low.contains(it) }) {
+                saveStatus("Ditolak: kata kunci tidak ditemukan")
+                return
+            }
         }
 
-        val notificationKey = listOf(
-            sbn.packageName,
-            sbn.id.toString(),
-            sbn.tag.orEmpty(),
-            sbn.postTime.toString(),
-            amount.toString()
+        val notifKey = listOf(
+            sbn.packageName, sbn.id.toString(), sbn.tag ?: "", sbn.postTime.toString(), amount.toString()
         ).joinToString("|")
-        if (p.getString("lastNotificationKey", "") == notificationKey) return
+        if (p.getString("lastNotificationKey", "") == notifKey) return // notifikasi yang sama
 
-        // Merchant BCA dapat mengirim dua notifikasi anak identik untuk satu
-        // transaksi. Dedupe disimpan persisten agar tetap bekerja bila
-        // proses aplikasi dimulai ulang di antara kedua notifikasi.
         val now = System.currentTimeMillis()
-        val lastAmountKey = sbn.packageName + "|" + amount + "|" + full
-        val lastAmountAt = p.getLong("lastAmountAt", 0L)
-        if (p.getString("lastAmountKey", "") == lastAmountKey && now - lastAmountAt < 15_000) {
-            p.edit().putString("lastNotificationKey", notificationKey).apply()
+        val amountKey = sbn.packageName + "|" + amount + "|" + text
+        val lastAt = p.getLong("lastAmountAt", 0L)
+        if (p.getString("lastAmountKey", "") == amountKey && now - lastAt < 15_000L) {
+            p.edit().putString("lastNotificationKey", notifKey).apply()
             saveStatus("Duplikat transaksi yang sama, tidak diucapkan lagi")
             return
         }
-
         p.edit()
-            .putString("lastNotificationKey", notificationKey)
-            .putString("lastAmountKey", lastAmountKey)
+            .putString("lastNotificationKey", notifKey)
+            .putString("lastAmountKey", amountKey)
             .putLong("lastAmountAt", now)
             .apply()
 
         val prefix = p.getString("prefix", "Pembayaran diterima") ?: ""
         val suffix = p.getString("suffix", "Matur nuwun kak") ?: ""
         val say = "$prefix $amount rupiah. $suffix".trim()
-
-        if (ready) {
-            speakNow(say)
-            saveStatus("Diucapkan: $say")
-        } else {
+        if (!ready) {
             pendingSpeech.addLast(say)
             saveStatus("TTS belum siap, ucapan diantrekan: $say")
+        } else {
+            speakNow(say)
+            saveStatus("Diucapkan: $say")
         }
     }
 
-    private fun isConfiguredMerchant(pkg: String): Boolean {
-        if (pkg == packageName) return false
-        val raw = Prefs.get(this).getString("pkg", "com.bca.msb")
-        val pkgs = (raw ?: "")
-            .split(",")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return pkg in pkgs
+    private fun scanActiveMerchantNotifications(maxAgeMs: Long) {
+        val now = System.currentTimeMillis()
+        val active: List<StatusBarNotification> =
+            try { activeNotifications?.toList() ?: emptyList() } catch (e: Exception) { emptyList() }
+        active
+            .filter { isConfiguredMerchant(it.packageName) }
+            .filter { !isGroupSummary(it.notification) }
+            .filter { now - it.postTime <= maxAgeMs }
+            .map { it to notificationText(it.notification) }
+            .filter { it.second.isNotEmpty() }
+            .sortedBy { it.first.postTime }
+            .forEach { processMerchantNotification(it.first, it.second) }
     }
 
-    private fun isGroupSummary(notification: Notification): Boolean =
-        notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
+    private fun speakNow(text: String) {
+        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "n" + System.currentTimeMillis())
+    }
 
-    private fun notificationText(notification: Notification): String {
-        val parts = linkedSetOf<String>()
+    // ---------------------------------------------------------------- util
 
-        fun add(value: CharSequence?) {
-            val text = value?.toString()?.trim().orEmpty()
-            if (text.isNotEmpty()) parts.add(text)
+    private fun configuredPackages(): List<String> {
+        val raw = Prefs.get(this).getString("pkg", Prefs.DEFAULT_PKG) ?: ""
+        val list = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (list.isEmpty()) listOf(Prefs.DEFAULT_PKG) else list
+    }
+
+    private fun isConfiguredMerchant(pkg: String): Boolean =
+        pkg != packageName && pkg in configuredPackages()
+
+    private fun isGroupSummary(n: Notification): Boolean =
+        (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+
+    @Suppress("DEPRECATION")
+    private fun notificationText(n: Notification): String {
+        val parts = LinkedHashSet<String>()
+        fun add(cs: CharSequence?) {
+            val s = cs?.toString()?.trim() ?: ""
+            if (s.isNotEmpty()) parts.add(s)
         }
-
-        add(notification.tickerText)
-        val extras = notification.extras
-        listOf(
-            Notification.EXTRA_TITLE,
-            Notification.EXTRA_TITLE_BIG,
-            Notification.EXTRA_TEXT,
-            Notification.EXTRA_BIG_TEXT,
-            Notification.EXTRA_SUB_TEXT,
-            Notification.EXTRA_SUMMARY_TEXT,
-            Notification.EXTRA_INFO_TEXT
-        ).forEach { key -> add(extras.getCharSequence(key)) }
-
-        extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.forEach { add(it) }
-
-        val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        messages?.forEach { parcelable ->
-            if (parcelable is Bundle) {
-                add(parcelable.getCharSequence("text"))
-            }
+        add(n.tickerText)
+        val ex = n.extras
+        for (k in listOf(
+            "android.title", "android.title.big", "android.text", "android.bigText",
+            "android.subText", "android.summaryText", "android.infoText"
+        )) add(ex.getCharSequence(k))
+        ex.getCharSequenceArray("android.textLines")?.forEach { add(it) }
+        ex.getParcelableArray("android.messages")?.forEach {
+            if (it is Bundle) add(it.getCharSequence("text"))
         }
-
         return parts.joinToString(" ").trim()
     }
 
     private fun saveCandidate(pkg: String, text: String) {
-        Prefs.get(this).edit()
-            .putString("lastPkg", pkg)
-            .putString("lastText", text)
-            .apply()
+        Prefs.get(this).edit().putString("lastPkg", pkg).putString("lastText", text).apply()
     }
 
-    private fun saveStatus(status: String) {
-        Prefs.get(this).edit().putString("lastStatus", status).apply()
-    }
-
-    private fun speakNow(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "n${System.currentTimeMillis()}")
+    private fun saveStatus(s: String) {
+        Prefs.get(this).edit().putString("lastStatus", s).apply()
     }
 
     private fun parseAmount(s: String): Long? {
-        val explicit = Regex(
-            """(?:Rp\.?|IDR)\s*([0-9][0-9.,]*)\s*(ribu|rb|juta|jt)?""",
-            RegexOption.IGNORE_CASE
-        ).find(s)
-        if (explicit != null) {
-            return amountValue(explicit.groupValues[1], explicit.groupValues[2])
-        }
+        val m = AMOUNT_RE.find(s)
+        if (m != null) return amountValue(m.groupValues[1], m.groupValues[2])
 
-        val lower = s.lowercase()
-        val paymentLike = listOf(
-            "pembayaran", "transaksi", "berhasil", "diterima", "masuk", "qris", "nominal", "sebesar"
-        ).any { lower.contains(it) }
-        if (!paymentLike) return null
+        val low = s.lowercase(Locale.ROOT)
+        if (PAY_WORDS.none { low.contains(it) }) return null
 
-        val grouped = Regex("""(?<![0-9.,])([0-9]{1,3}(?:[.,][0-9]{3})+)(?![0-9.,])""")
-            .find(s)
-        if (grouped != null) return amountValue(grouped.groupValues[1], "")
-
-        val labelled = Regex(
-            """(?:sebesar|nominal|total|jumlah)\D{0,20}([0-9]{4,9})(?![0-9])""",
-            RegexOption.IGNORE_CASE
-        ).find(s)
-        if (labelled != null) return amountValue(labelled.groupValues[1], "")
-
-        return null
+        val m2 = THOUSANDS_RE.find(s)
+        if (m2 != null) return amountValue(m2.groupValues[1], "")
+        val m3 = LABELED_RE.find(s) ?: return null
+        return amountValue(m3.groupValues[1], "")
     }
 
-    private fun amountValue(raw: String, multiplier: String): Long? {
-        var number = raw.trimEnd('.', ',')
-        number = number.replace(Regex("""[.,][0-9]{1,2}$"""), "")
-        val base = number.filter { it.isDigit() }.toLongOrNull() ?: return null
-        val factor = when (multiplier.lowercase()) {
-            "ribu", "rb" -> 1_000L
-            "juta", "jt" -> 1_000_000L
+    private fun amountValue(raw: String, unit: String): Long? {
+        val noDecimal = raw.trimEnd('.', ',').replace(DECIMAL_RE, "")
+        val n = noDecimal.filter { it.isDigit() }.toLongOrNull() ?: return null
+        val mult = when (unit.lowercase(Locale.ROOT)) {
+            "jt", "juta" -> 1_000_000L
+            "rb", "ribu" -> 1_000L
             else -> 1L
         }
-        return base * factor
+        return n * mult
+    }
+
+    companion object {
+        private val AMOUNT_RE =
+            Regex("""(?:Rp\.?|IDR)\s*([0-9][0-9.,]*)\s*(ribu|rb|juta|jt)?""", RegexOption.IGNORE_CASE)
+        private val CANDIDATE_RE = Regex("""(?:Rp\.?|IDR)\s*[0-9]""", RegexOption.IGNORE_CASE)
+        private val THOUSANDS_RE = Regex("""(?<![0-9.,])([0-9]{1,3}(?:[.,][0-9]{3})+)(?![0-9.,])""")
+        private val LABELED_RE =
+            Regex("""(?:sebesar|nominal|total|jumlah)\D{0,20}([0-9]{4,9})(?![0-9])""", RegexOption.IGNORE_CASE)
+        private val DECIMAL_RE = Regex("""[.,][0-9]{1,2}$""")
+        private val PAY_WORDS = listOf(
+            "pembayaran", "transaksi", "berhasil", "diterima", "masuk", "qris", "nominal", "sebesar"
+        )
     }
 }
