@@ -11,12 +11,19 @@ import java.util.Locale
 class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ready = false
-    private val recent = HashMap<String, Long>()
     private val pendingSpeech = ArrayDeque<String>()
 
     override fun onCreate() {
         super.onCreate()
         tts = TextToSpeech(this, this)
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        // Bila listener baru tersambung sesudah transaksi masuk, ambil
+        // notifikasi merchant aktif yang masih sangat baru. Dedupe persisten
+        // mencegah notifikasi lama diucapkan ulang.
+        scanActiveMerchantNotifications(maxAgeMs = 120_000)
     }
 
     override fun onInit(status: Int) {
@@ -37,21 +44,47 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName == packageName) return
+        if (!isConfiguredMerchant(sbn.packageName)) return
 
-        val p = Prefs.get(this)
-        val pkgs = configuredPackages(p.getString("pkg", "com.bca.msb"))
-        if (pkgs.isEmpty() || sbn.packageName !in pkgs) return
-
-        val full = notificationText(sbn.notification)
-        if (full.isEmpty()) {
-            saveCandidate(sbn.packageName, "(notifikasi tanpa teks)")
-            saveStatus("Ditolak: notifikasi merchant tidak membawa teks")
+        if (isGroupSummary(sbn.notification)) {
+            // Merchant BCA mengirim ringkasan grup tanpa teks sesudah
+            // notifikasi transaksi. Ringkasan itu tidak boleh menimpa
+            // kandidat/status, tetapi menjadi pemicu untuk memeriksa
+            // notifikasi anak aktif bila anaknya terlewat.
+            scanActiveMerchantNotifications(maxAgeMs = 120_000)
             return
         }
 
-        // Kandidat hanya berasal dari paket merchant yang dipilih. Promo atau
-        // notifikasi aplikasi lain tidak lagi menimpanya.
+        val full = notificationText(sbn.notification)
+        if (full.isEmpty()) {
+            scanActiveMerchantNotifications(maxAgeMs = 120_000)
+            return
+        }
+
+        processMerchantNotification(sbn, full)
+    }
+
+    private fun scanActiveMerchantNotifications(maxAgeMs: Long) {
+        val now = System.currentTimeMillis()
+        val candidates = try {
+            activeNotifications?.toList().orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        candidates
+            .asSequence()
+            .filter { isConfiguredMerchant(it.packageName) }
+            .filter { !isGroupSummary(it.notification) }
+            .filter { now - it.postTime in 0..maxAgeMs }
+            .map { it to notificationText(it.notification) }
+            .filter { (_, text) -> text.isNotEmpty() && parseAmount(text) != null }
+            .sortedBy { (sbn, _) -> sbn.postTime }
+            .forEach { (sbn, text) -> processMerchantNotification(sbn, text) }
+    }
+
+    private fun processMerchantNotification(sbn: StatusBarNotification, full: String) {
+        val p = Prefs.get(this)
         saveCandidate(sbn.packageName, full)
 
         val amount = parseAmount(full)
@@ -69,14 +102,32 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             return
         }
 
+        val notificationKey = listOf(
+            sbn.packageName,
+            sbn.id.toString(),
+            sbn.tag.orEmpty(),
+            sbn.postTime.toString(),
+            amount.toString()
+        ).joinToString("|")
+        if (p.getString("lastNotificationKey", "") == notificationKey) return
+
+        // Merchant BCA dapat mengirim dua notifikasi anak identik untuk satu
+        // transaksi. Dedupe disimpan persisten agar tetap bekerja bila
+        // proses aplikasi dimulai ulang di antara kedua notifikasi.
         val now = System.currentTimeMillis()
-        val dedupeKey = sbn.packageName + "|" + amount
-        recent.entries.removeIf { now - it.value > 15_000 }
-        if (recent.containsKey(dedupeKey)) {
-            saveStatus("Duplikat nominal sama dalam 15 detik, tidak diucapkan lagi")
+        val lastAmountKey = sbn.packageName + "|" + amount + "|" + full
+        val lastAmountAt = p.getLong("lastAmountAt", 0L)
+        if (p.getString("lastAmountKey", "") == lastAmountKey && now - lastAmountAt < 15_000) {
+            p.edit().putString("lastNotificationKey", notificationKey).apply()
+            saveStatus("Duplikat transaksi yang sama, tidak diucapkan lagi")
             return
         }
-        recent[dedupeKey] = now
+
+        p.edit()
+            .putString("lastNotificationKey", notificationKey)
+            .putString("lastAmountKey", lastAmountKey)
+            .putLong("lastAmountAt", now)
+            .apply()
 
         val prefix = p.getString("prefix", "Pembayaran diterima") ?: ""
         val suffix = p.getString("suffix", "Matur nuwun kak") ?: ""
@@ -91,11 +142,18 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         }
     }
 
-    private fun configuredPackages(raw: String?): List<String> =
-        (raw ?: "")
+    private fun isConfiguredMerchant(pkg: String): Boolean {
+        if (pkg == packageName) return false
+        val raw = Prefs.get(this).getString("pkg", "com.bca.msb")
+        val pkgs = (raw ?: "")
             .split(",")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
+        return pkg in pkgs
+    }
+
+    private fun isGroupSummary(notification: Notification): Boolean =
+        notification.flags and Notification.FLAG_GROUP_SUMMARY != 0
 
     private fun notificationText(notification: Notification): String {
         val parts = linkedSetOf<String>()
@@ -159,8 +217,6 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         ).any { lower.contains(it) }
         if (!paymentLike) return null
 
-        // Format tanpa awalan mata uang, misalnya "sebesar 15.000" atau
-        // "nominal 15000". Angka berkelompok ribuan didahulukan.
         val grouped = Regex("""(?<![0-9.,])([0-9]{1,3}(?:[.,][0-9]{3})+)(?![0-9.,])""")
             .find(s)
         if (grouped != null) return amountValue(grouped.groupValues[1], "")
