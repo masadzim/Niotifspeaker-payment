@@ -19,5 +19,5 @@ jobs:
       - run: gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: NotifSpeaker-v1.7-apk
+          name: NotifSpeaker-v1.8-apk
           path: app/build/outputs/apk/debug/app-debug.apk

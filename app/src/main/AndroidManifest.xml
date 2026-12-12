@@ -1,7 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!--
+        Dibutuhkan untuk membaca custom RemoteViews milik aplikasi merchant:
+        Android 11+ menyembunyikan paket lain kecuali dideklarasikan. Karena paket
+        merchant bisa diatur pengguna (kolom "Paket aplikasi merchant"), pakai
+        QUERY_ALL_PACKAGES. Tanpa ini createPackageContext() gagal dengan
+        NameNotFoundException dan notifikasi BCA tidak terbaca.
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <queries>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <package android:name="com.bca.msb" />
+        <package android:name="com.bca" />
+        <package android:name="com.bca.mybca.omni.android" />
     </queries>
     <application
         android:label="Notif Speaker"
