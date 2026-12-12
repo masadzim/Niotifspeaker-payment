@@ -9,8 +9,8 @@ android {
         applicationId = "id.notifspeaker"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
     }
     // Kunci tetap (disimpan di repo) supaya setiap build bertanda tangan SAMA
     // dan APK baru bisa dipasang menimpa APK lama tanpa uninstall.

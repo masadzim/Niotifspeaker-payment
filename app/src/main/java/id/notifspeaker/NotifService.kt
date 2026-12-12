@@ -1,16 +1,30 @@
 package id.notifspeaker
 
 import android.app.Notification
+import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.RemoteViews
+import android.widget.TextView
 import java.util.Locale
 
 class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ready = false
     private val pendingSpeech = java.util.ArrayDeque<String>()
+
+    /**
+     * Cache context paket pengirim, dipakai saat membaca custom RemoteViews.
+     * Dibuat sekali per paket karena createPackageContext relatif mahal.
+     */
+    private val remoteViewsContexts = HashMap<String, Context>()
 
     override fun onCreate() {
         super.onCreate()
@@ -211,7 +225,59 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         ex.getParcelableArray("android.messages")?.forEach {
             if (it is Bundle) add(it.getCharSequence("text"))
         }
-        return parts.joinToString(" ").trim()
+        val fromExtras = parts.joinToString(" ").trim()
+        if (fromExtras.isNotEmpty()) return fromExtras
+
+        // Beberapa merchant (mis. BCA Merchant / com.bca.msb) mengosongkan extras
+        // dan menaruh seluruh teks di custom RemoteViews. Baca isinya sebagai fallback.
+        return remoteViewsText(n)
+    }
+
+    /**
+     * Ekstrak teks dari Notification.contentView / bigContentView.
+     * Layout di-inflate memakai context milik paket pengirim supaya resource-nya benar.
+     */
+    @Suppress("DEPRECATION")
+    private fun remoteViewsText(n: Notification): String {
+        val rv: RemoteViews =
+            n.bigContentView ?: n.contentView ?: n.headsUpContentView ?: return ""
+        val srcPkg = (n.extras?.getParcelable("android.appInfo") as? ApplicationInfo)?.packageName
+            ?: return ""
+        if (srcPkg == packageName) return ""
+
+        return try {
+            val src = packageContext(srcPkg)
+            val root = rv.apply(src, FrameLayout(src))
+            val out = StringBuilder()
+            collectText(root, out)
+            out.toString().trim()
+        } catch (t: Throwable) {
+            Log.w(TAG, "RemoteViews gagal dibaca: $srcPkg", t)
+            ""
+        }
+    }
+
+    private fun packageContext(pkg: String): Context {
+        remoteViewsContexts[pkg]?.let { return it }
+        val ctx = createPackageContext(
+            pkg,
+            Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY
+        )
+        remoteViewsContexts[pkg] = ctx
+        return ctx
+    }
+
+    private fun collectText(v: View, out: StringBuilder) {
+        if (v is TextView) {
+            val s = v.text?.toString()?.trim() ?: ""
+            if (s.isNotEmpty()) {
+                if (out.isNotEmpty()) out.append('\n')
+                out.append(s)
+            }
+        }
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) collectText(v.getChildAt(i), out)
+        }
     }
 
     private fun saveCandidate(pkg: String, text: String) {
@@ -247,6 +313,8 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
     }
 
     companion object {
+        private const val TAG = "NotifSpeaker"
+
         /** true bila sistem Android sedang menyambungkan listener ini */
         @Volatile var connected = false
         @Volatile var instance: NotifService? = null

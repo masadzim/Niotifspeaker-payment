@@ -38,7 +38,7 @@ class MainActivity : Activity() {
         }
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
 
-        root.addView(TextView(this).apply { text = "Notif Speaker 1.6"; textSize = 22f })
+        root.addView(TextView(this).apply { text = "Notif Speaker 1.7"; textSize = 22f })
 
         root.addView(label("Status akses notifikasi:"))
         tvAccess = TextView(this).apply { textSize = 16f }
