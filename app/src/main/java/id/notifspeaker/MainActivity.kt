@@ -1,6 +1,8 @@
 package id.notifspeaker
 
 import android.app.Activity
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -38,7 +40,7 @@ class MainActivity : Activity() {
         }
         fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
 
-        root.addView(TextView(this).apply { text = "Notif Speaker 1.8"; textSize = 22f })
+        root.addView(TextView(this).apply { text = "Notif Speaker 1.9 (suara = volume alarm)"; textSize = 22f })
 
         root.addView(label("Status akses notifikasi:"))
         tvAccess = TextView(this).apply { textSize = 16f }
@@ -127,7 +129,10 @@ class MainActivity : Activity() {
                             Toast.LENGTH_LONG
                         ).show()
                     }
-                    tts?.speak(say, TextToSpeech.QUEUE_FLUSH, null, "test")
+                    val params = Bundle().apply {
+                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+                    }
+                    tts?.speak(say, TextToSpeech.QUEUE_FLUSH, params, "test")
                 }
             }
             refreshStatus()
@@ -136,6 +141,12 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
         tts = TextToSpeech(this) { s ->
             if (s == TextToSpeech.SUCCESS) {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 val r = tts?.setLanguage(Locale("id", "ID"))
                 ttsLangOk = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
                 ttsReady = true

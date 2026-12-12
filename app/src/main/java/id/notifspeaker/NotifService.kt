@@ -3,6 +3,8 @@ package id.notifspeaker
 import android.app.Notification
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -36,6 +38,13 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             saveStatus("TTS gagal dimulai (status $status)")
             return
         }
+        // suara mengikuti volume ALARM (bukan media/notifikasi)
+        tts?.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        )
         val r = tts?.setLanguage(Locale("id", "ID"))
         if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
             // suara Indonesia belum terpasang -> tetap bersuara pakai bahasa default
@@ -191,7 +200,10 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
     }
 
     private fun speakNow(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "n" + System.currentTimeMillis())
+        val params = Bundle().apply {
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+        }
+        tts?.speak(text, TextToSpeech.QUEUE_ADD, params, "n" + System.currentTimeMillis())
     }
 
     // ---------------------------------------------------------------- util

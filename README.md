@@ -1,6 +1,14 @@
-# Notif Speaker 1.8
+# Notif Speaker 1.9
 
 Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
+
+## Perubahan 1.9
+- Suara TTS memakai jalur volume **ALARM**, baik untuk tes suara maupun
+  notifikasi transaksi. Atur lewat Pengaturan -> Suara -> Volume alarm.
+  Jika volume alarm 0, tidak ada suara.
+- Menggabungkan fitur volume alarm dari cabang 1.7 dengan perbaikan
+  RemoteViews dan package visibility dari 1.8.
+- `versionCode` 10.
 
 ## Perubahan 1.8
 - **Perbaikan utama:** Android 11+ menyembunyikan paket lain (package visibility).
@@ -25,7 +33,7 @@ Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
 1. Buat repo GitHub baru, upload ISI folder ini (bukan folder luarnya) sehingga
    `.github/`, `app/`, `build.gradle.kts` ada di root repo.
 2. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
-3. Setelah hijau, unduh artifact **NotifSpeaker-v1.8-apk** -> unzip -> `app-debug.apk`.
+3. Setelah hijau, unduh artifact **NotifSpeaker-v1.9-apk** -> unzip -> `app-debug.apk`.
 
 APK memakai `app/debug.keystore` yang tetap, jadi build berikutnya bisa dipasang
 menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
