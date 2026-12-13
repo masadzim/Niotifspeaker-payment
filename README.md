@@ -1,6 +1,19 @@
-# Notif Speaker 2.1
+# Notif Speaker 2.2
 
 Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
+
+## Perubahan 2.2
+- **Banner status senyap**: notifikasi permanen yang tidak berbunyi, menampilkan
+  "Notif Speaker aktif" dan status terakhir (mis. nominal yang baru diucapkan).
+  Ikon status bar ikut menunjukkan aplikasi sedang berjalan. Ketuk banner untuk
+  membuka aplikasi. Butuh izin notifikasi Android 13+ (diminta saat aplikasi dibuka).
+- **Booster volume**: saat transaksi diucapkan, volume alarm dinaikkan otomatis
+  ke target (50–100%), lalu dikembalikan seperti semula setelah selesai.
+  Bisa diaktifkan/dimatikan di kartu *Booster volume*. Sudah diuji di Android 14:
+  volume alarm berubah saat bicara dan kembali tepat setelah ucapan selesai.
+- Baris status di kartu "Status terakhir" menunjukkan apakah banner aktif atau
+  masih butuh izin notifikasi.
+- `versionCode` 13.
 
 ## Perubahan 2.1
 - **Ikon aplikasi baru** dari desain Notif Speaker (megaphone + lonceng).
@@ -53,7 +66,7 @@ Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
 1. Buat repo GitHub baru, upload ISI folder ini (bukan folder luarnya) sehingga
    `.github/`, `app/`, `build.gradle.kts` ada di root repo.
 2. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
-3. Setelah hijau, unduh artifact **NotifSpeaker-v2.1-apk** -> unzip -> `app-debug.apk`.
+3. Setelah hijau, unduh artifact **NotifSpeaker-v2.2-apk** -> unzip -> `app-debug.apk`.
 
 APK memakai `app/debug.keystore` yang tetap, jadi build berikutnya bisa dipasang
 menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
@@ -68,5 +81,8 @@ menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
    ubah nilainya, lalu **Simpan pengaturan** (tombol simpan otomatis mati lagi
    setelah tersimpan).
 6. Atur **Jeda anti-duplikat** sesuai kebutuhan (default 15 detik).
-7. Kirim 1 transaksi QRIS. Kartu **Status terakhir** dan **Riwayat transaksi**
+7. Bila suara kurang keras: aktifkan **Booster volume**, atur kekuatan, lalu
+   simpan. Volume alarm akan dinaikkan saat bicara dan dikembalikan otomatis.
+8. Izinkan notifikasi saat diminta agar **banner status senyap** tampil.
+9. Kirim 1 transaksi QRIS. Kartu **Status terakhir** dan **Riwayat transaksi**
    langsung menampilkan hasilnya.

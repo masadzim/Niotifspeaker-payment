@@ -1,14 +1,21 @@
 package id.notifspeaker
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.TextView
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
@@ -28,8 +36,15 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
      */
     private val remoteViewsContexts = HashMap<String, Context>()
 
+    /** Booster volume: jumlah ucapan aktif & volume alarm sebelum dinaikkan. */
+    private var speakingCount = 0
+    private var boostApplied = false
+    private var savedAlarmVolume = -1
+
     override fun onCreate() {
         super.onCreate()
+        ensureBannerChannel()
+        postStatusBanner()
         tts = TextToSpeech(this, this)
     }
 
@@ -51,13 +66,24 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             tts?.setLanguage(Locale.getDefault())
             saveStatus("Suara bahasa Indonesia belum terpasang, memakai bahasa default")
         }
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+
+            override fun onDone(utteranceId: String?) = finishUtterance()
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) = finishUtterance()
+        })
         ready = true
         while (pendingSpeech.isNotEmpty()) speakNow(pendingSpeech.removeFirst())
+        postStatusBanner()
     }
 
     override fun onDestroy() {
         connected = false
         instance = null
+        restoreBoost()
+        cancelStatusBanner()
         tts?.shutdown()
         super.onDestroy()
     }
@@ -65,6 +91,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
     override fun onListenerDisconnected() {
         connected = false
         instance = null
+        postStatusBanner()
         super.onListenerDisconnected()
     }
 
@@ -72,6 +99,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         super.onListenerConnected()
         connected = true
         instance = this
+        postStatusBanner()
         // ambil notifikasi merchant yang sempat masuk sebelum listener tersambung
         try { scanActiveMerchantNotifications(120_000L) } catch (e: Exception) { }
     }
@@ -224,10 +252,120 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
     }
 
     private fun speakNow(text: String) {
+        val engine = tts ?: return
+        applyBoost()
+        speakingCount++
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
         }
-        tts?.speak(text, TextToSpeech.QUEUE_ADD, params, "n" + System.currentTimeMillis())
+        val res = engine.speak(text, TextToSpeech.QUEUE_ADD, params, "n" + System.currentTimeMillis())
+        if (res != TextToSpeech.SUCCESS) finishUtterance()
+    }
+
+    // ---------------------------------------------------------------- banner
+
+    /** Dipakai layar utama setelah izin notifikasi diberikan. */
+    fun refreshBanner() = postStatusBanner()
+
+    private fun ensureBannerChannel() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val ch = NotificationChannel(
+            BANNER_CHANNEL,
+            "Status aktif",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Banner senyap yang menunjukkan Notif Speaker aktif"
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun postStatusBanner() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+
+        val p = Prefs.get(this)
+        val last = p.getString("lastStatus", "") ?: ""
+        val text = when {
+            !connected -> "Listener terputus — buka aplikasi untuk menyambungkan ulang"
+            last.startsWith("Diucapkan") -> last
+            else -> "Menunggu pembayaran • siap mengucapkan nominal"
+        }
+        val tap = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = Notification.Builder(this, BANNER_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_speaker)
+            .setContentTitle(if (connected) "Notif Speaker aktif" else "Notif Speaker terputus")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setOngoing(true)
+            .setSound(null, null)
+            .setDefaults(0)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(tap)
+            .build()
+        getSystemService(NotificationManager::class.java)?.notify(BANNER_ID, n)
+    }
+
+    private fun cancelStatusBanner() {
+        getSystemService(NotificationManager::class.java)?.cancel(BANNER_ID)
+    }
+
+    // ---------------------------------------------------------------- booster
+
+    /**
+     * Bila booster aktif, naikkan volume stream ALARM ke target sebelum bicara.
+     * Volume asli disimpan dan dikembalikan setelah ucapan terakhir selesai.
+     */
+    private fun applyBoost() {
+        val p = Prefs.get(this)
+        if (!p.getBoolean("boostEnabled", false)) return
+        try {
+            val am = getSystemService(AudioManager::class.java) ?: return
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            val pct = p.getInt("boostPercent", 100).coerceIn(50, 100)
+            val target = (max * pct / 100f).roundToInt().coerceIn(1, max)
+            if (savedAlarmVolume < 0) savedAlarmVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            if (am.getStreamVolume(AudioManager.STREAM_ALARM) != target) {
+                am.setStreamVolume(AudioManager.STREAM_ALARM, target, 0)
+                boostApplied = true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Booster volume tidak diizinkan sistem", e)
+            savedAlarmVolume = -1
+        }
+    }
+
+    private fun finishUtterance() {
+        if (speakingCount > 0) speakingCount--
+        if (speakingCount == 0) restoreBoost()
+    }
+
+    private fun restoreBoost() {
+        if (!boostApplied) {
+            savedAlarmVolume = -1
+            return
+        }
+        try {
+            val am = getSystemService(AudioManager::class.java)
+            if (am != null && savedAlarmVolume >= 0) {
+                am.setStreamVolume(AudioManager.STREAM_ALARM, savedAlarmVolume, 0)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Gagal mengembalikan volume alarm", e)
+        }
+        boostApplied = false
+        savedAlarmVolume = -1
     }
 
     // ---------------------------------------------------------------- util
@@ -322,6 +460,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
 
     private fun saveStatus(s: String) {
         Prefs.get(this).edit().putString("lastStatus", s).apply()
+        postStatusBanner()
     }
 
     private fun parseAmount(s: String): Long? {
@@ -350,6 +489,8 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
 
     companion object {
         private const val TAG = "NotifSpeaker"
+        private const val BANNER_ID = 1001
+        private const val BANNER_CHANNEL = "status_aktif"
 
         /** true bila sistem Android sedang menyambungkan listener ini */
         @Volatile var connected = false

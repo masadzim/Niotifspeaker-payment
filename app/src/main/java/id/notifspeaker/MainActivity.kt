@@ -1,13 +1,16 @@
 package id.notifspeaker
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvSeen: TextView
     private lateinit var tvLast: TextView
+    private lateinit var tvBanner: TextView
     private lateinit var tvDedupe: TextView
     private lateinit var pillAccess: TextView
     private lateinit var pillListener: TextView
@@ -66,6 +70,12 @@ class MainActivity : Activity() {
     private val dedupeChips = ArrayList<Pair<Int, TextView>>()
     private var pendingDedupe = 15
     private var editing = false
+
+    private lateinit var switchBoost: TextView
+    private lateinit var tvBoostLevel: TextView
+    private var seekBoost: SeekBar? = null
+    private var pendingBoost = false
+    private var pendingBoostPct = 100
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -90,6 +100,8 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = 0 // ikon status bar terang di atas header gelap
 
         val p = Prefs.get(this)
+        pendingBoost = p.getBoolean("boostEnabled", false)
+        pendingBoostPct = p.getInt("boostPercent", 100).coerceIn(50, 100)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(cBg)
@@ -111,6 +123,7 @@ class MainActivity : Activity() {
         col.addView(buildSourceCard(p))
         col.addView(buildSpeechCard(p))
         col.addView(buildDedupeCard(p))
+        col.addView(buildBoosterCard())
         col.addView(buildTestCard(p))
         col.addView(buildPermissionCard())
         col.addView(buildHistoryCard())
@@ -123,6 +136,7 @@ class MainActivity : Activity() {
         pendingDedupe = p.getInt("dedupeSeconds", 15).coerceIn(0, 60)
         setDedupe(pendingDedupe)
         setEditing(false)
+        maybeRequestNotificationPermission()
 
         tts = TextToSpeech(this) { s ->
             if (s == TextToSpeech.SUCCESS) {
@@ -220,6 +234,14 @@ class MainActivity : Activity() {
             setPadding(0, dp(4), 0, 0)
         }
         c.addView(tvLast)
+
+        tvBanner = text("", 12f, cAccent, bold = true).apply {
+            setPadding(0, dp(12), 0, 0)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onBannerClick() }
+        }
+        c.addView(tvBanner)
         return c
     }
 
@@ -320,6 +342,49 @@ class MainActivity : Activity() {
         return c
     }
 
+    private fun buildBoosterCard(): View {
+        tvBoostLevel = text("", 12.5f, cAccent, bold = true)
+        val c = card("Booster volume", tvBoostLevel)
+
+        switchBoost = text("", 13f, cAccent, bold = true).apply {
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            isClickable = true
+            isFocusable = true
+            background = rounded(0xFFEFF3FA.toInt(), 999)
+            setOnClickListener {
+                pendingBoost = !pendingBoost
+                updateBoostUi()
+            }
+        }
+        c.addView(switchBoost, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(10) })
+
+        c.addView(fieldLabel("Kekuatan booster"))
+        seekBoost = SeekBar(this).apply {
+            max = 50
+            progress = (pendingBoostPct - 50).coerceIn(0, 50)
+            progressTintList = ColorStateList.valueOf(cAccent)
+            thumbTintList = ColorStateList.valueOf(cAccent)
+            progressBackgroundTintList = ColorStateList.valueOf(0xFFDCE5F5.toInt())
+            splitTrack = false
+            setPadding(0, dp(8), 0, 0)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    pendingBoostPct = 50 + progress
+                    updateBoostUi()
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        c.addView(seekBoost, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        c.addView(hintText("Saat transaksi diucapkan, volume alarm dinaikkan ke target ini lalu dikembalikan seperti semula. Berguna bila volume alarm sedang kecil."))
+        updateBoostUi()
+        return c
+    }
+
     private fun buildTestCard(p: android.content.SharedPreferences): View {
         val c = card("Uji suara")
         c.addView(fieldLabel("Nominal cadangan"))
@@ -399,6 +464,13 @@ class MainActivity : Activity() {
         linkUseLast.isClickable = on
         linkUseLast.isFocusable = on
         linkUseLast.alpha = if (on) 1f else 0.5f
+        seekBoost?.let {
+            it.isEnabled = on
+            it.alpha = if (on) 1f else 0.45f
+        }
+        switchBoost.isClickable = on
+        switchBoost.isFocusable = on
+        switchBoost.alpha = if (on) 1f else 0.6f
         btnSave.isEnabled = on
         btnSave.alpha = if (on) 1f else 0.4f
         btnEdit.isEnabled = !on
@@ -418,6 +490,8 @@ class MainActivity : Activity() {
             .putString("suffix", etSuffix.text.toString())
             .putString("testAmount", etNominal.text.toString().filter { it.isDigit() }.ifEmpty { "15000" })
             .putInt("dedupeSeconds", pendingDedupe)
+            .putBoolean("boostEnabled", pendingBoost)
+            .putInt("boostPercent", pendingBoostPct)
             .apply()
         setEditing(false)
         toast("Pengaturan disimpan")
@@ -473,6 +547,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateBoostUi() {
+        if (!::switchBoost.isInitialized) return
+        switchBoost.text = if (pendingBoost) "Booster aktif" else "Booster mati"
+        switchBoost.background = rounded(if (pendingBoost) cGreen else 0xFFEFF3FA.toInt(), 999)
+        switchBoost.setTextColor(if (pendingBoost) Color.WHITE else cAccent)
+        tvBoostLevel.text = if (pendingBoost) "Volume ${pendingBoostPct}%" else "Mati"
+    }
+
     // ------------------------------------------------------------------ status
     private fun refreshStatus() {
         val p = Prefs.get(this)
@@ -502,6 +584,56 @@ class MainActivity : Activity() {
             lp + "\n" + lt
         }
         tvLast.setTextColor(if (lp.isEmpty()) cFaint else cMuted)
+        updateBannerLine()
+    }
+
+    private fun updateBannerLine() {
+        if (!::tvBanner.isInitialized) return
+        val granted = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            tvBanner.text = "● Banner status aktif (notifikasi senyap)"
+            tvBanner.setTextColor(cGreen)
+        } else {
+            tvBanner.text = "○ Banner status mati — ketuk untuk izinkan notifikasi"
+            tvBanner.setTextColor(cAccent)
+        }
+    }
+
+    // ------------------------------------------------------------------ izin banner
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        handler.postDelayed({
+            if (!isFinishing) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        }, 700)
+    }
+
+    private fun onBannerClick() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            return
+        }
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_NOTIF) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            NotifService.instance?.refreshBanner()
+            toast("Banner status diaktifkan")
+        } else {
+            toast("Izin notifikasi ditolak — banner status tidak tampil")
+        }
+        refreshStatus()
     }
 
     // ------------------------------------------------------------------ riwayat
@@ -696,5 +828,6 @@ class MainActivity : Activity() {
     companion object {
         private const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         private const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
+        private const val REQ_NOTIF = 77
     }
 }
