@@ -1,6 +1,18 @@
-# Notif Speaker 1.9
+# Notif Speaker 2.0
 
 Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
+
+## Perubahan 2.0
+- **Jeda anti-duplikat bisa diatur**: slider 0–60 detik (default 15 detik).
+  BCA mengirim setiap transaksi dua kali, jadi nominal + teks yang sama dalam
+  rentang ini hanya diucapkan sekali. Geser ke **Tanpa jeda** bila setiap
+  notifikasi harus selalu diucapkan (mis. banyak pembeli nominal sama).
+- **Riwayat transaksi terakhir**: 12 transaksi terakhir dengan nominal, jam,
+  potongan teks, dan status (Diucapkan / Duplikat / Antre).
+- **UI baru**: header gradien, kartu-kartu, status berwarna (hijau/amber/merah),
+  dan penyegaran status otomatis tiap 2 detik.
+- Status bar atas menampilkan status akses notifikasi & listener secara langsung.
+- `versionCode` 11.
 
 ## Perubahan 1.9
 - Suara TTS memakai jalur volume **ALARM**, baik untuk tes suara maupun
@@ -33,15 +45,17 @@ Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
 1. Buat repo GitHub baru, upload ISI folder ini (bukan folder luarnya) sehingga
    `.github/`, `app/`, `build.gradle.kts` ada di root repo.
 2. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
-3. Setelah hijau, unduh artifact **NotifSpeaker-v1.9-apk** -> unzip -> `app-debug.apk`.
+3. Setelah hijau, unduh artifact **NotifSpeaker-v2.0-apk** -> unzip -> `app-debug.apk`.
 
 APK memakai `app/debug.keystore` yang tetap, jadi build berikutnya bisa dipasang
 menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
 
 ## Cara pakai
 1. Pasang APK. Buka app.
-2. Tombol 1 -> aktifkan "Notif Speaker" di Akses Notifikasi.
-   Kalau ditolak/abu-abu: tombol "izinkan pengaturan terbatas".
-3. Tombol 2 -> baterai: pilih "Tidak dibatasi" / matikan optimasi.
-4. Cek kolom "Status akses notifikasi" = AKTIF. Tekan "Tes suara".
-5. Kirim 1 transaksi QRIS. Kolom "Status pemrosesan terakhir" menunjukkan hasilnya.
+2. Ketuk **Aktifkan akses notifikasi** → hidupkan "Notif Speaker" di Akses Notifikasi.
+   Kalau ditolak/abu-abu: tombol "Buka pengaturan aplikasi".
+3. Ketuk **Matikan optimasi baterai** → pilih "Tidak dibatasi" / matikan optimasi.
+4. Pastikan pil **Akses notifikasi** dan **Listener** berwarna hijau. Tekan "Uji suara".
+5. Atur **Jeda anti-duplikat** sesuai kebutuhan (default 15 detik).
+6. Kirim 1 transaksi QRIS. Kartu **Status terakhir** dan **Riwayat transaksi**
+   langsung menampilkan hasilnya.

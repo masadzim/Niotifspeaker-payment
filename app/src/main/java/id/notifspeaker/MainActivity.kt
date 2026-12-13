@@ -1,152 +1,124 @@
 package id.notifspeaker
 
 import android.app.Activity
-import android.media.AudioAttributes
-import android.media.AudioManager
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.text.InputType
-import android.widget.*
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
+/**
+ * Layar utama Notif Speaker.
+ * UI dibangun sepenuhnya dari kode (tanpa resource XML) supaya APK tetap kecil.
+ */
 class MainActivity : Activity() {
+
+    // ------------------------------------------------------------------ warna
+    private val cBg = 0xFFF3F5F9.toInt()
+    private val cInk = 0xFF0F172A.toInt()
+    private val cMuted = 0xFF64748B.toInt()
+    private val cFaint = 0xFF94A3B8.toInt()
+    private val cAccent = 0xFF2563EB.toInt()
+    private val cField = 0xFFF1F5F9.toInt()
+    private val cLine = 0xFFE7ECF3.toInt()
+    private val cGreen = 0xFF16A34A.toInt()
+    private val cAmber = 0xFFD97706.toInt()
+    private val cRed = 0xFFDC2626.toInt()
+
+    // ------------------------------------------------------------------ view
     private lateinit var etPkg: EditText
     private lateinit var etKey: EditText
     private lateinit var etPrefix: EditText
     private lateinit var etSuffix: EditText
-    private lateinit var tvAccess: TextView
-    private lateinit var tvListener: TextView
     private lateinit var etNominal: EditText
-    private lateinit var tvLast: TextView
     private lateinit var tvStatus: TextView
+    private lateinit var tvSeen: TextView
+    private lateinit var tvLast: TextView
+    private lateinit var tvDedupe: TextView
+    private lateinit var pillAccess: TextView
+    private lateinit var pillListener: TextView
+    private lateinit var historyBox: LinearLayout
+    private var seekDedupe: SeekBar? = null
+    private val dedupeChips = ArrayList<Pair<Int, TextView>>()
+
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var ttsLangOk = true
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastHistoryRaw: String? = null
+    private val ticker = object : Runnable {
+        override fun run() {
+            refreshStatus()
+            maybeRenderHistory()
+            handler.postDelayed(this, 2000)
+        }
+    }
+
+    // ------------------------------------------------------------------ siklus
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        window.statusBarColor = 0xFF0B1F3A.toInt()
+        window.navigationBarColor = cBg
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = 0 // ikon status bar terang di atas header gelap
+
         val p = Prefs.get(this)
-        val pad = (16 * resources.displayMetrics.density).toInt()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad * 2, pad, pad)
+            setBackgroundColor(cBg)
         }
-        fun label(t: String) = TextView(this).apply { text = t; setPadding(0, pad, 0, 0) }
-        fun edit(v: String, hint: String) = EditText(this).apply {
-            setText(v); this.hint = hint; inputType = InputType.TYPE_CLASS_TEXT
+
+        root.addView(buildHeader())
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(MATCH, 0).apply { weight = 1f }
         }
-        fun btn(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(24))
+        }
+        scroll.addView(col)
 
-        root.addView(TextView(this).apply { text = "Notif Speaker 1.9 (suara = volume alarm)"; textSize = 22f })
+        col.addView(buildStatusCard())
+        col.addView(buildSourceCard(p))
+        col.addView(buildSpeechCard(p))
+        col.addView(buildDedupeCard(p))
+        col.addView(buildTestCard(p))
+        col.addView(buildPermissionCard())
+        col.addView(buildHistoryCard())
 
-        root.addView(label("Status akses notifikasi:"))
-        tvAccess = TextView(this).apply { textSize = 16f }
-        root.addView(tvAccess)
+        root.addView(scroll)
+        root.addView(buildSaveBar())
 
-        root.addView(label("Status listener (apakah benar-benar menerima notifikasi):"))
-        tvListener = TextView(this).apply { textSize = 16f }
-        root.addView(tvListener)
+        setContentView(root)
 
-        root.addView(btn("1. Aktifkan akses notifikasi") {
-            open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        })
-        root.addView(btn("Jika akses ditolak/abu-abu: izinkan pengaturan terbatas") {
-            Toast.makeText(
-                this,
-                "Di layar berikutnya: tombol titik tiga (⋮) di kanan atas → Izinkan pengaturan terbatas",
-                Toast.LENGTH_LONG
-            ).show()
-            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-        })
-        root.addView(btn("2. Matikan optimasi baterai untuk aplikasi ini") {
-            open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        })
+        setDedupe(p.getInt("dedupeSeconds", 15), persist = false)
 
-        root.addView(label("Kandidat pembayaran terakhir berisi nominal Rp (kirim 1 transaksi dulu):"))
-        tvLast = TextView(this)
-        root.addView(tvLast)
-        root.addView(label("Status pemrosesan terakhir:"))
-        tvStatus = TextView(this)
-        root.addView(tvStatus)
-        root.addView(btn("Pakai paket ini sebagai filter") {
-            val lp = p.getString("lastPkg", "") ?: ""
-            if (lp.isNotEmpty()) etPkg.setText(lp)
-        })
-
-        root.addView(label("Paket aplikasi merchant (pisahkan koma bila lebih dari satu)"))
-        etPkg = edit(p.getString("pkg", Prefs.DEFAULT_PKG) ?: Prefs.DEFAULT_PKG, "contoh: " + Prefs.DEFAULT_PKG)
-        root.addView(etPkg)
-
-        root.addView(label("Kata kunci (opsional, pisahkan koma, kosong = semua notifikasi berisi Rp)"))
-        etKey = edit(p.getString("keyword", "") ?: "", "contoh: diterima,masuk"); root.addView(etKey)
-
-        root.addView(label("Kalimat awal"))
-        etPrefix = edit(p.getString("prefix", "Pembayaran diterima") ?: "", ""); root.addView(etPrefix)
-
-        root.addView(label("Kalimat penutup (greeting)"))
-        etSuffix = edit(p.getString("suffix", "Matur nuwun kak") ?: "", ""); root.addView(etSuffix)
-
-        root.addView(btn("Simpan") {
-            val pkg = etPkg.text.toString().trim().ifEmpty { Prefs.DEFAULT_PKG }
-            etPkg.setText(pkg)
-            p.edit()
-                .putString("pkg", pkg)
-                .putString("keyword", etKey.text.toString())
-                .putString("prefix", etPrefix.text.toString())
-                .putString("suffix", etSuffix.text.toString())
-                .apply()
-            Toast.makeText(this, "Tersimpan", Toast.LENGTH_SHORT).show()
-        })
-        root.addView(label("Nominal cadangan (dipakai hanya bila tidak ada notifikasi merchant di bar notifikasi)"))
-        etNominal = edit(p.getString("testAmount", "15000") ?: "15000", "contoh: 15000")
-        etNominal.inputType = InputType.TYPE_CLASS_NUMBER
-        root.addView(etNominal)
-        root.addView(btn("Tes suara (ambil dari notifikasi yang ada)") {
-            val fallback = etNominal.text.toString().filter { it.isDigit() }.toLongOrNull() ?: 15000L
-            p.edit().putString("testAmount", fallback.toString()).apply()
-            val svc = NotifService.instance
-            if (svc != null) {
-                // lewat service = tes jalur yang sama dengan notifikasi asli
-                val info = svc.testFromExisting(fallback)
-                Toast.makeText(this, "Listener TERHUBUNG ✔\n" + info, Toast.LENGTH_LONG).show()
-            } else {
-                Toast.makeText(
-                    this,
-                    "Listener BELUM terhubung ✘ — matikan lalu hidupkan lagi akses notifikasi.\nSuara di bawah hanya tes TTS.",
-                    Toast.LENGTH_LONG
-                ).show()
-                val say = etPrefix.text.toString() + " " + fallback + " rupiah. " + etSuffix.text.toString()
-                if (!ttsReady) {
-                    Toast.makeText(this, "Mesin suara (TTS) belum siap / belum terpasang", Toast.LENGTH_LONG).show()
-                } else {
-                    if (!ttsLangOk) {
-                        Toast.makeText(
-                            this,
-                            "Suara bahasa Indonesia belum terpasang. Pasang di Pengaturan → Teks-ke-ucapan",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                    val params = Bundle().apply {
-                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
-                    }
-                    tts?.speak(say, TextToSpeech.QUEUE_FLUSH, params, "test")
-                }
-            }
-            refreshStatus()
-        })
-
-        setContentView(ScrollView(this).apply { addView(root) })
         tts = TextToSpeech(this) { s ->
             if (s == TextToSpeech.SUCCESS) {
-                tts?.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
                 val r = tts?.setLanguage(Locale("id", "ID"))
                 ttsLangOk = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
                 ttsReady = true
@@ -157,32 +129,530 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        maybeRenderHistory(force = true)
+        handler.postDelayed(ticker, 2000)
     }
 
+    override fun onPause() {
+        handler.removeCallbacks(ticker)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ header
+    private fun buildHeader(): View {
+        val h = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF0B1F3A.toInt(), 0xFF173A7A.toInt(), 0xFF2563EB.toInt())
+            )
+            setPadding(dp(20), dp(16), dp(20), dp(20))
+        }
+
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(text("NOTIF SPEAKER", 11f, 0xFF9FB6E8.toInt(), bold = true).apply {
+            letterSpacing = 0.18f
+        }, LinearLayout.LayoutParams(0, WRAP).apply { weight = 1f })
+        top.addView(text("v" + versionName(), 11.5f, 0xFF9FB6E8.toInt()))
+        h.addView(top)
+
+        h.addView(text("Pembayaran Masuk", 27f, Color.WHITE, bold = true).apply {
+            setPadding(0, dp(6), 0, 0)
+        })
+        h.addView(text("Nominal BCA Merchant langsung diucapkan", 12.5f, 0xFFC7D5F5.toInt()).apply {
+            setPadding(0, dp(4), 0, 0)
+        })
+
+        val pills = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(13), 0, 0)
+        }
+        pillAccess = pill("Akses notifikasi")
+        pillListener = pill("Listener")
+        pills.addView(pillAccess, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        pills.addView(pillListener)
+        h.addView(pills)
+        return h
+    }
+
+    private fun pill(label: String): TextView = TextView(this).apply {
+        text = "● $label"
+        textSize = 11.5f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        background = rounded(0x33FFFFFF, 999)
+    }
+
+    private fun stylePill(v: TextView, label: String, ok: Boolean) {
+        v.text = (if (ok) "● " else "○ ") + label
+        v.setTextColor(if (ok) 0xFFBBF7D0.toInt() else 0xFFFDE68A.toInt())
+        v.background = rounded(if (ok) 0x3322C55E else 0x33F59E0B, 999)
+    }
+
+    // ------------------------------------------------------------------ kartu
+    private fun buildStatusCard(): View {
+        val c = card("Status terakhir")
+        tvStatus = text("Belum ada aktivitas", 15f, cInk, bold = true)
+        c.addView(tvStatus, topMargin(10))
+
+        tvSeen = text("", 12f, cMuted).apply { setPadding(0, dp(6), 0, 0) }
+        c.addView(tvSeen)
+
+        c.addView(text("Notifikasi merchant terakhir", 11.5f, cFaint, bold = true).apply {
+            setPadding(0, dp(12), 0, 0)
+        })
+        tvLast = text("", 12.5f, cMuted).apply {
+            maxLines = 4
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1.15f)
+            setPadding(0, dp(4), 0, 0)
+        }
+        c.addView(tvLast)
+        return c
+    }
+
+    private fun buildSourceCard(p: android.content.SharedPreferences): View {
+        val c = card("Sumber transaksi")
+        c.addView(fieldLabel("Paket aplikasi merchant"))
+        etPkg = input(p.getString("pkg", Prefs.DEFAULT_PKG) ?: Prefs.DEFAULT_PKG, "contoh: " + Prefs.DEFAULT_PKG)
+        c.addView(etPkg)
+
+        val useLast = text("Pakai paket dari notifikasi terakhir", 12.5f, cAccent, bold = true).apply {
+            setPadding(0, dp(8), 0, 0)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val lp = Prefs.get(this@MainActivity).getString("lastPkg", "") ?: ""
+                if (lp.isEmpty()) {
+                    toast("Belum ada notifikasi yang tertangkap")
+                } else {
+                    etPkg.setText(lp)
+                    toast("Paket diisi: $lp")
+                }
+            }
+        }
+        c.addView(useLast)
+
+        c.addView(fieldLabel("Kata kunci (opsional, pisahkan koma)"))
+        etKey = input(p.getString("keyword", "") ?: "", "contoh: diterima,masuk,qris")
+        c.addView(etKey)
+        c.addView(hintText("Kosongkan bila semua notifikasi berisi nominal Rp boleh dibacakan."))
+        return c
+    }
+
+    private fun buildSpeechCard(p: android.content.SharedPreferences): View {
+        val c = card("Kalimat suara")
+        c.addView(fieldLabel("Kalimat awal"))
+        etPrefix = input(p.getString("prefix", "Pembayaran diterima") ?: "", "contoh: Pembayaran diterima")
+        c.addView(etPrefix)
+
+        c.addView(fieldLabel("Kalimat penutup (greeting)"))
+        etSuffix = input(p.getString("suffix", "Matur nuwun kak") ?: "", "contoh: Matur nuwun kak")
+        c.addView(etSuffix)
+
+        c.addView(hintText("Contoh hasil: “Pembayaran diterima 15000 rupiah. Matur nuwun kak”."))
+        return c
+    }
+
+    private fun buildDedupeCard(p: android.content.SharedPreferences): View {
+        val current = p.getInt("dedupeSeconds", 15).coerceIn(0, 60)
+        tvDedupe = text("", 12.5f, cAccent, bold = true)
+        val c = card("Jeda anti-duplikat", tvDedupe)
+
+        seekDedupe = SeekBar(this).apply {
+            max = 60
+            progress = current
+            progressTintList = ColorStateList.valueOf(cAccent)
+            thumbTintList = ColorStateList.valueOf(cAccent)
+            progressBackgroundTintList = ColorStateList.valueOf(0xFFDCE5F5.toInt())
+            splitTrack = false
+            setPadding(0, dp(10), 0, dp(4))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    updateDedupeUi(progress)
+                    Prefs.get(this@MainActivity).edit().putInt("dedupeSeconds", progress).apply()
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        c.addView(seekDedupe, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+
+        val chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), dp(4), dp(2))
+        }
+        dedupeChips.clear()
+        for (sec in intArrayOf(0, 5, 10, 15, 30)) {
+            val chip = text(if (sec == 0) "Tanpa jeda" else "$sec dtk", 11.5f, cAccent, bold = true).apply {
+                maxLines = 1
+                isSingleLine = true
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                isClickable = true
+                isFocusable = true
+                background = rounded(0xFFEFF3FA.toInt(), 999)
+                setOnClickListener { setDedupe(sec) }
+            }
+            dedupeChips.add(sec to chip)
+            chips.addView(chip, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(6) })
+        }
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }
+        c.addView(chipScroll, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+
+        c.addView(hintText("Transaksi dengan nominal & teks sama dalam rentang ini hanya diucapkan sekali. Geser ke 0 bila setiap notifikasi harus selalu diucapkan."))
+        return c
+    }
+
+    private fun buildTestCard(p: android.content.SharedPreferences): View {
+        val c = card("Uji suara")
+        c.addView(fieldLabel("Nominal cadangan"))
+        etNominal = input(p.getString("testAmount", "15000") ?: "15000", "contoh: 15000", numeric = true)
+        c.addView(etNominal)
+        c.addView(hintText("Dipakai hanya bila tidak ada notifikasi merchant aktif di bar notifikasi."))
+
+        val btn = actionButton("Uji suara sekarang", primary = false) { testSpeech() }
+        c.addView(btn, topMargin(12))
+        return c
+    }
+
+    private fun buildPermissionCard(): View {
+        val c = card("Izin & daya tahan")
+        c.addView(actionButton("Aktifkan akses notifikasi", primary = false) {
+            open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        })
+        c.addView(actionButton("Buka pengaturan aplikasi (bila akses abu-abu)", primary = false) {
+            toast("Di layar berikutnya: tombol ⋮ di kanan atas → Izinkan pengaturan terbatas")
+            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        })
+        c.addView(actionButton("Matikan optimasi baterai", primary = false) {
+            open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        })
+        c.addView(hintText("Agar tidak dimatikan ColorOS: aktifkan Autostart dan kunci aplikasi ini di daftar Recent."))
+        return c
+    }
+
+    private fun buildHistoryCard(): View {
+        val reload = text("Muat ulang", 12f, cAccent, bold = true).apply {
+            setPadding(dp(8), dp(2), 0, dp(2))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { renderHistory() }
+        }
+        val c = card("Riwayat transaksi", reload)
+        historyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(historyBox, topMargin(4))
+        return c
+    }
+
+    private fun buildSaveBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+            elevation = dp(10).toFloat()
+            setPadding(dp(16), dp(10), dp(16), dp(14))
+        }
+        val save = actionButton("Simpan pengaturan", primary = true) { save() }
+        bar.addView(save, LinearLayout.LayoutParams(MATCH, dp(52)))
+        return bar
+    }
+
+    // ------------------------------------------------------------------ aksi
+    private fun save() {
+        val p = Prefs.get(this)
+        val pkg = etPkg.text.toString().trim().ifEmpty { Prefs.DEFAULT_PKG }
+        etPkg.setText(pkg)
+        p.edit()
+            .putString("pkg", pkg)
+            .putString("keyword", etKey.text.toString())
+            .putString("prefix", etPrefix.text.toString())
+            .putString("suffix", etSuffix.text.toString())
+            .putString("testAmount", etNominal.text.toString().filter { it.isDigit() }.ifEmpty { "15000" })
+            .apply()
+        toast("Pengaturan disimpan")
+        refreshStatus()
+        maybeRenderHistory(force = true)
+    }
+
+    private fun testSpeech() {
+        val p = Prefs.get(this)
+        val fallback = etNominal.text.toString().filter { it.isDigit() }.toLongOrNull() ?: 15000L
+        p.edit().putString("testAmount", fallback.toString()).apply()
+
+        val svc = NotifService.instance
+        if (svc != null) {
+            val info = svc.testFromExisting(fallback)
+            Toast.makeText(this, "Listener TERHUBUNG ✔\n$info", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(
+                this,
+                "Listener BELUM terhubung ✘ — matikan lalu hidupkan lagi akses notifikasi.\nSuara di bawah hanya tes TTS.",
+                Toast.LENGTH_LONG
+            ).show()
+            val say = etPrefix.text.toString() + " " + fallback + " rupiah. " + etSuffix.text.toString()
+            if (!ttsReady) {
+                toast("Mesin suara (TTS) belum siap / belum terpasang")
+            } else {
+                if (!ttsLangOk) {
+                    Toast.makeText(
+                        this,
+                        "Suara bahasa Indonesia belum terpasang. Pasang di Pengaturan → Teks-ke-ucapan",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                tts?.speak(say, TextToSpeech.QUEUE_FLUSH, null, "test")
+            }
+        }
+        handler.postDelayed({ refreshStatus(); maybeRenderHistory(force = true) }, 1200)
+    }
+
+    private fun setDedupe(sec: Int, persist: Boolean = true) {
+        val v = sec.coerceIn(0, 60)
+        seekDedupe?.progress = v
+        updateDedupeUi(v)
+        if (persist) Prefs.get(this).edit().putInt("dedupeSeconds", v).apply()
+    }
+
+    private fun updateDedupeUi(sec: Int) {
+        tvDedupe.text = if (sec == 0) "Tanpa jeda" else "$sec detik"
+        for ((s, v) in dedupeChips) {
+            val on = s == sec
+            v.setTextColor(if (on) Color.WHITE else cAccent)
+            v.background = rounded(if (on) cAccent else 0xFFEFF3FA.toInt(), 999)
+        }
+    }
+
+    // ------------------------------------------------------------------ status
     private fun refreshStatus() {
         val p = Prefs.get(this)
-        tvAccess.text = if (accessEnabled()) "AKTIF ✔" else "BELUM aktif ✘ (ketuk tombol 1)"
+        stylePill(pillAccess, "Akses notifikasi", accessEnabled())
+        stylePill(pillListener, "Listener", NotifService.connected)
+
+        val status = p.getString("lastStatus", "Belum ada aktivitas") ?: "Belum ada aktivitas"
+        tvStatus.text = status
+        tvStatus.setTextColor(
+            when {
+                status.startsWith("Diucapkan") -> cGreen
+                status.startsWith("Duplikat") -> cAmber
+                status.startsWith("Ditolak") || status.startsWith("Error") -> cRed
+                else -> cInk
+            }
+        )
+
         val seen = p.getInt("seenCount", 0)
-        tvListener.text = (if (NotifService.connected) "TERHUBUNG ✔" else "BELUM terhubung ✘") +
-            "\nNotifikasi terlihat: " + seen +
-            (if (seen > 0) "\nTerakhir: " + p.getString("seenLast", "") else "")
-        val lp = p.getString("lastPkg", null)
-        tvLast.text = if (lp == null) "(belum ada)" else lp + "\n" + p.getString("lastText", "")
-        tvStatus.text = p.getString("lastStatus", "(belum ada)")
+        val seenLast = p.getString("seenLast", "") ?: ""
+        tvSeen.text = "Notifikasi terlihat: $seen" + if (seenLast.isEmpty()) "" else "  •  $seenLast"
+
+        val lp = p.getString("lastPkg", "") ?: ""
+        val lt = p.getString("lastText", "") ?: ""
+        tvLast.text = if (lp.isEmpty()) {
+            "Belum ada notifikasi pembayaran yang tertangkap."
+        } else {
+            lp + "\n" + lt
+        }
+        tvLast.setTextColor(if (lp.isEmpty()) cFaint else cMuted)
     }
+
+    // ------------------------------------------------------------------ riwayat
+    private fun maybeRenderHistory(force: Boolean = false) {
+        val raw = Prefs.get(this).getString("history", "") ?: ""
+        if (force || raw != lastHistoryRaw) renderHistory(raw)
+    }
+
+    private fun renderHistory() {
+        renderHistory(Prefs.get(this).getString("history", "") ?: "")
+    }
+
+    private fun renderHistory(raw: String) {
+        lastHistoryRaw = raw
+        historyBox.removeAllViews()
+        val lines = raw.split("\n").filter { it.isNotBlank() }.take(12)
+        if (lines.isEmpty()) {
+            historyBox.addView(text("Belum ada transaksi. Riwayat muncul setelah ada notifikasi pembayaran.", 12.5f, cFaint).apply {
+                setPadding(0, dp(10), 0, dp(2))
+            })
+            return
+        }
+        lines.forEachIndexed { index, line ->
+            val f = line.split("\t")
+            if (f.size < 5) return@forEachIndexed
+            val ts = f[0].toLongOrNull() ?: 0L
+            val amount = f[1].toLongOrNull() ?: 0L
+            val status = f[3]
+            val detail = f[4]
+
+            if (index > 0) historyBox.addView(View(this).apply {
+                setBackgroundColor(cLine)
+            }, LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(2) })
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(11), 0, dp(11))
+            }
+            val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            left.addView(text("Rp " + group(amount), 15.5f, cInk, bold = true))
+            left.addView(text(detail, 11.5f, cFaint).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            })
+            row.addView(left, LinearLayout.LayoutParams(0, WRAP).apply { weight = 1f })
+
+            val right = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+                setPadding(dp(10), 0, 0, 0)
+            }
+            right.addView(text(timeOf(ts), 11f, cMuted))
+            right.addView(statusChip(status), LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                topMargin = dp(4)
+                gravity = Gravity.END
+            })
+            row.addView(right, LinearLayout.LayoutParams(WRAP, WRAP))
+            historyBox.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+    }
+
+    private fun statusChip(status: String): TextView {
+        val label: String
+        val bg: Int
+        val fg: Int
+        when (status) {
+            "diucapkan" -> { label = "Diucapkan"; bg = 0xFFE7F8EE.toInt(); fg = 0xFF15803D.toInt() }
+            "duplikat" -> { label = "Duplikat"; bg = 0xFFFEF3C7.toInt(); fg = 0xFFB45309.toInt() }
+            "diantrekan" -> { label = "Antre"; bg = 0xFFE0EBFF.toInt(); fg = 0xFF1D4ED8.toInt() }
+            else -> { label = status; bg = 0xFFEEF2F7.toInt(); fg = 0xFF475569.toInt() }
+        }
+        return text(label, 10.5f, fg, bold = true).apply {
+            background = rounded(bg, 999)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+        }
+    }
+
+    // ------------------------------------------------------------------ util
+    private fun card(title: String, trailing: View? = null): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 20)
+            elevation = dp(1).toFloat()
+            setPadding(dp(18), dp(16), dp(18), dp(17))
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
+        }
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        head.addView(text(title.uppercase(Locale.ROOT), 11f, cFaint, bold = true).apply {
+            letterSpacing = 0.12f
+        }, LinearLayout.LayoutParams(0, WRAP).apply { weight = 1f })
+        if (trailing != null) head.addView(trailing)
+        c.addView(head)
+        return c
+    }
+
+    private fun fieldLabel(t: String): TextView =
+        text(t, 13f, 0xFF475569.toInt(), bold = true).apply { setPadding(0, dp(13), 0, 0) }
+
+    private fun hintText(t: String): TextView =
+        text(t, 11.5f, cFaint).apply {
+            setPadding(0, dp(7), 0, 0)
+            setLineSpacing(0f, 1.15f)
+        }
+
+    private fun input(value: String, hint: String, numeric: Boolean = false): EditText =
+        EditText(this).apply {
+            setText(value)
+            this.hint = hint
+            textSize = 15f
+            setTextColor(cInk)
+            setHintTextColor(cFaint)
+            background = rounded(cField, 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
+        }
+
+    private fun actionButton(label: String, primary: Boolean, onClick: () -> Unit): TextView =
+        TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(if (primary) Color.WHITE else cAccent)
+            background = if (primary) ripple(cAccent, 14, 0x40FFFFFF)
+            else ripple(0xFFE7EEFC.toInt(), 14)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun text(t: String, size: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            text = t
+            textSize = size
+            setTextColor(color)
+            typeface = Typeface.create(
+                if (bold) "sans-serif-medium" else "sans-serif",
+                if (bold) Typeface.BOLD else Typeface.NORMAL
+            )
+        }
+
+    private fun rounded(color: Int, radiusDp: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+        }
+
+    private fun ripple(bg: Int, radiusDp: Int, rippleColor: Int = 0x33000000): RippleDrawable =
+        RippleDrawable(ColorStateList.valueOf(rippleColor), rounded(bg, radiusDp), null)
+
+    private fun topMargin(px: Int) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(px) }
 
     private fun accessEnabled(): Boolean {
         val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
         return flat.split(":").any { it.startsWith("$packageName/") }
     }
 
+    private fun versionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "2.0"
+    } catch (e: Exception) {
+        "2.0"
+    }
+
     private fun open(i: Intent) {
         try {
             startActivity(i)
         } catch (e: Exception) {
-            Toast.makeText(this, "Tidak bisa membuka pengaturan ini di perangkat Anda", Toast.LENGTH_LONG).show()
+            toast("Tidak bisa membuka pengaturan ini di perangkat Anda")
         }
     }
 
-    override fun onDestroy() { tts?.shutdown(); super.onDestroy() }
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun group(n: Long): String =
+        n.toString().reversed().chunked(3).joinToString(".").reversed()
+
+    private fun timeOf(ts: Long): String =
+        if (ts <= 0L) "" else SimpleDateFormat("HH:mm", Locale.US).format(Date(ts))
+
+    companion object {
+        private const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
+        private const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
+    }
 }

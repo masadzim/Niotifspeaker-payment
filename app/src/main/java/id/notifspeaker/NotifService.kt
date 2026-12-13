@@ -139,9 +139,12 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         val now = System.currentTimeMillis()
         val amountKey = sbn.packageName + "|" + amount + "|" + text
         val lastAt = p.getLong("lastAmountAt", 0L)
-        if (p.getString("lastAmountKey", "") == amountKey && now - lastAt < 15_000L) {
+        // Jeda anti-duplikat bisa diatur pengguna (0 = tanpa jeda).
+        val dedupeMs = p.getInt("dedupeSeconds", 15).coerceIn(0, 300) * 1000L
+        if (dedupeMs > 0 && p.getString("lastAmountKey", "") == amountKey && now - lastAt < dedupeMs) {
             p.edit().putString("spokenKeys", newSeen).apply()
-            saveStatus("Duplikat transaksi yang sama, tidak diucapkan lagi")
+            addHistory(amount, sbn.packageName, "duplikat", text)
+            saveStatus("Duplikat transaksi yang sama (jeda ${dedupeMs / 1000} dtk), tidak diucapkan")
             return
         }
         p.edit()
@@ -155,11 +158,32 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         val say = "$prefix $amount rupiah. $suffix".trim()
         if (!ready) {
             pendingSpeech.addLast(say)
+            addHistory(amount, sbn.packageName, "diantrekan", text)
             saveStatus("TTS belum siap, ucapan diantrekan: $say")
         } else {
             speakNow(say)
+            addHistory(amount, sbn.packageName, "diucapkan", text)
             saveStatus("Diucapkan: $say")
         }
+    }
+
+    /**
+     * Simpan riwayat transaksi terakhir (maksimal 30) di SharedPreferences.
+     * Format per baris: waktu\tamount\tpaket\tstatus\tteks
+     */
+    private fun addHistory(amount: Long, pkg: String, status: String, text: String) {
+        val p = Prefs.get(this)
+        val flat = text.replace('\n', ' ').replace('\t', ' ').trim()
+        val record = listOf(
+            System.currentTimeMillis().toString(),
+            amount.toString(),
+            pkg,
+            status,
+            flat
+        ).joinToString("\t")
+        val old = (p.getString("history", "") ?: "")
+            .split("\n").filter { it.isNotEmpty() }
+        p.edit().putString("history", (listOf(record) + old).take(30).joinToString("\n")).apply()
     }
 
     private fun scanActiveMerchantNotifications(maxAgeMs: Long) {
