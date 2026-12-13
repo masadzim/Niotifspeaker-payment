@@ -1,6 +1,14 @@
-# Notif Speaker 2.0
+# Notif Speaker 2.1
 
 Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
+
+## Perubahan 2.1
+- **Ikon aplikasi baru** dari desain Notif Speaker (megaphone + lonceng).
+- **Mode lihat & ubah**: saat aplikasi dibuka, semua pengaturan terkunci dan
+  tombol **Simpan pengaturan dimatikan**. Tekan **Ubah pengaturan** untuk
+  membuka kolom, lalu simpan. Setelah tersimpan, tombol simpan mati lagi.
+- Tombol jeda anti-duplikat ikut terkunci sampai mode ubah aktif.
+- `versionCode` 12.
 
 ## Perubahan 2.0
 - **Jeda anti-duplikat bisa diatur**: slider 0–60 detik (default 15 detik).
@@ -45,7 +53,7 @@ Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
 1. Buat repo GitHub baru, upload ISI folder ini (bukan folder luarnya) sehingga
    `.github/`, `app/`, `build.gradle.kts` ada di root repo.
 2. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
-3. Setelah hijau, unduh artifact **NotifSpeaker-v2.0-apk** -> unzip -> `app-debug.apk`.
+3. Setelah hijau, unduh artifact **NotifSpeaker-v2.1-apk** -> unzip -> `app-debug.apk`.
 
 APK memakai `app/debug.keystore` yang tetap, jadi build berikutnya bisa dipasang
 menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
@@ -56,6 +64,9 @@ menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
    Kalau ditolak/abu-abu: tombol "Buka pengaturan aplikasi".
 3. Ketuk **Matikan optimasi baterai** → pilih "Tidak dibatasi" / matikan optimasi.
 4. Pastikan pil **Akses notifikasi** dan **Listener** berwarna hijau. Tekan "Uji suara".
-5. Atur **Jeda anti-duplikat** sesuai kebutuhan (default 15 detik).
-6. Kirim 1 transaksi QRIS. Kartu **Status terakhir** dan **Riwayat transaksi**
+5. Pengaturan terkunci saat aplikasi dibuka: tekan **Ubah pengaturan** dulu,
+   ubah nilainya, lalu **Simpan pengaturan** (tombol simpan otomatis mati lagi
+   setelah tersimpan).
+6. Atur **Jeda anti-duplikat** sesuai kebutuhan (default 15 detik).
+7. Kirim 1 transaksi QRIS. Kartu **Status terakhir** dan **Riwayat transaksi**
    langsung menampilkan hasilnya.

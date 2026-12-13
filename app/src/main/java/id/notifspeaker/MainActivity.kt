@@ -58,9 +58,14 @@ class MainActivity : Activity() {
     private lateinit var tvDedupe: TextView
     private lateinit var pillAccess: TextView
     private lateinit var pillListener: TextView
+    private lateinit var btnSave: TextView
+    private lateinit var btnEdit: TextView
+    private lateinit var linkUseLast: TextView
     private lateinit var historyBox: LinearLayout
     private var seekDedupe: SeekBar? = null
     private val dedupeChips = ArrayList<Pair<Int, TextView>>()
+    private var pendingDedupe = 15
+    private var editing = false
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -115,7 +120,9 @@ class MainActivity : Activity() {
 
         setContentView(root)
 
-        setDedupe(p.getInt("dedupeSeconds", 15), persist = false)
+        pendingDedupe = p.getInt("dedupeSeconds", 15).coerceIn(0, 60)
+        setDedupe(pendingDedupe)
+        setEditing(false)
 
         tts = TextToSpeech(this) { s ->
             if (s == TextToSpeech.SUCCESS) {
@@ -222,7 +229,7 @@ class MainActivity : Activity() {
         etPkg = input(p.getString("pkg", Prefs.DEFAULT_PKG) ?: Prefs.DEFAULT_PKG, "contoh: " + Prefs.DEFAULT_PKG)
         c.addView(etPkg)
 
-        val useLast = text("Pakai paket dari notifikasi terakhir", 12.5f, cAccent, bold = true).apply {
+        linkUseLast = text("Pakai paket dari notifikasi terakhir", 12.5f, cAccent, bold = true).apply {
             setPadding(0, dp(8), 0, 0)
             isClickable = true
             isFocusable = true
@@ -236,7 +243,7 @@ class MainActivity : Activity() {
                 }
             }
         }
-        c.addView(useLast)
+        c.addView(linkUseLast)
 
         c.addView(fieldLabel("Kata kunci (opsional, pisahkan koma)"))
         etKey = input(p.getString("keyword", "") ?: "", "contoh: diterima,masuk,qris")
@@ -275,8 +282,8 @@ class MainActivity : Activity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
+                    pendingDedupe = progress
                     updateDedupeUi(progress)
-                    Prefs.get(this@MainActivity).edit().putInt("dedupeSeconds", progress).apply()
                 }
 
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -361,13 +368,46 @@ class MainActivity : Activity() {
             elevation = dp(10).toFloat()
             setPadding(dp(16), dp(10), dp(16), dp(14))
         }
-        val save = actionButton("Simpan pengaturan", primary = true) { save() }
-        bar.addView(save, LinearLayout.LayoutParams(MATCH, dp(52)))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnEdit = actionButton("Ubah pengaturan", primary = false) { setEditing(true) }
+        btnSave = actionButton("Simpan pengaturan", primary = true) { save() }
+        row.addView(btnEdit, LinearLayout.LayoutParams(0, dp(52)).apply {
+            weight = 0.44f
+            marginEnd = dp(8)
+        })
+        row.addView(btnSave, LinearLayout.LayoutParams(0, dp(52)).apply { weight = 0.56f })
+        bar.addView(row)
         return bar
+    }
+
+    /** Mode lihat: kolom dikunci dan tombol Simpan dimatikan sampai pengguna menekan "Ubah". */
+    private fun setEditing(on: Boolean) {
+        editing = on
+        for (et in listOf(etPkg, etKey, etPrefix, etSuffix, etNominal)) {
+            et.isEnabled = on
+            et.alpha = if (on) 1f else 0.62f
+        }
+        seekDedupe?.let {
+            it.isEnabled = on
+            it.alpha = if (on) 1f else 0.45f
+        }
+        for ((_, chip) in dedupeChips) {
+            chip.isClickable = on
+            chip.isFocusable = on
+            chip.alpha = if (on) 1f else 0.55f
+        }
+        linkUseLast.isClickable = on
+        linkUseLast.isFocusable = on
+        linkUseLast.alpha = if (on) 1f else 0.5f
+        btnSave.isEnabled = on
+        btnSave.alpha = if (on) 1f else 0.4f
+        btnEdit.isEnabled = !on
+        btnEdit.alpha = if (on) 0.4f else 1f
     }
 
     // ------------------------------------------------------------------ aksi
     private fun save() {
+        if (!editing) return
         val p = Prefs.get(this)
         val pkg = etPkg.text.toString().trim().ifEmpty { Prefs.DEFAULT_PKG }
         etPkg.setText(pkg)
@@ -377,7 +417,9 @@ class MainActivity : Activity() {
             .putString("prefix", etPrefix.text.toString())
             .putString("suffix", etSuffix.text.toString())
             .putString("testAmount", etNominal.text.toString().filter { it.isDigit() }.ifEmpty { "15000" })
+            .putInt("dedupeSeconds", pendingDedupe)
             .apply()
+        setEditing(false)
         toast("Pengaturan disimpan")
         refreshStatus()
         maybeRenderHistory(force = true)
@@ -415,11 +457,11 @@ class MainActivity : Activity() {
         handler.postDelayed({ refreshStatus(); maybeRenderHistory(force = true) }, 1200)
     }
 
-    private fun setDedupe(sec: Int, persist: Boolean = true) {
+    private fun setDedupe(sec: Int) {
         val v = sec.coerceIn(0, 60)
+        pendingDedupe = v
         seekDedupe?.progress = v
         updateDedupeUi(v)
-        if (persist) Prefs.get(this).edit().putInt("dedupeSeconds", v).apply()
     }
 
     private fun updateDedupeUi(sec: Int) {
