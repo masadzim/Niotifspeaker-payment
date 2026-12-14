@@ -9,17 +9,22 @@ android {
         applicationId = "id.notifspeaker"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "2.3"
+        versionCode = 15
+        versionName = "2.4"
     }
-    // Kunci tetap (disimpan di repo) supaya setiap build bertanda tangan SAMA
-    // dan APK baru bisa dipasang menimpa APK lama tanpa uninstall.
+    // Kunci tanda tangan TIDAK disimpan di repo. Di CI kunci ditulis dari GitHub
+    // Secrets (KEYSTORE_BASE64) ke app/debug.keystore; untuk build lokal, simpan
+    // file yang sama di app/debug.keystore (sudah masuk .gitignore).
+    // Kunci harus tetap sama agar APK baru bisa dipasang menimpa APK lama.
     signingConfigs {
         getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            val ks = file(System.getenv("NOTIF_KEYSTORE_PATH") ?: "debug.keystore")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = System.getenv("NOTIF_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("NOTIF_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("NOTIF_KEY_PASSWORD") ?: "android"
+            }
         }
     }
     compileOptions {
@@ -27,4 +32,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
 }

@@ -1,23 +1,66 @@
 name: Build APK
+
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
+
 permissions:
-  contents: read
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - run: gradle assembleDebug --stacktrace
+
+      # Kunci tanda tangan diambil dari Secrets, bukan dari repo.
+      - name: Siapkan kunci tanda tangan
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/debug.keystore
+            echo "Kunci tanda tangan dari Secrets dipakai."
+          else
+            echo "::warning::KEYSTORE_BASE64 belum diatur, APK akan memakai kunci debug bawaan."
+          fi
+
+      - name: Unit test + build APK
+        env:
+          NOTIF_KEYSTORE_PASSWORD: ${{ secrets.NOTIF_KEYSTORE_PASSWORD }}
+          NOTIF_KEY_ALIAS: ${{ secrets.NOTIF_KEY_ALIAS }}
+          NOTIF_KEY_PASSWORD: ${{ secrets.NOTIF_KEY_PASSWORD }}
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
+
+      - name: Ambil versi aplikasi
+        id: ver
+        run: |
+          VERSION=$(grep -m1 'versionName = ' app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: NotifSpeaker-v2.3-apk
+          name: NotifSpeaker-v${{ steps.ver.outputs.version }}-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      # Rilis otomatis hanya saat push tag v* (mis. v2.4).
+      - name: Terbitkan GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk "NotifSpeaker-${GITHUB_REF_NAME}.apk"
+          gh release create "$GITHUB_REF_NAME" "NotifSpeaker-${GITHUB_REF_NAME}.apk" \
+            --title "Notif Speaker ${GITHUB_REF_NAME}" \
+            --generate-notes

@@ -121,7 +121,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             if (!isConfiguredMerchant(pkg)) {
                 // simpan kandidat (lokal saja) supaya paket mudah dipilih di layar utama
                 val t = notificationText(n)
-                if (t.isNotEmpty() && CANDIDATE_RE.containsMatchIn(t)) saveCandidate(pkg, t)
+                if (t.isNotEmpty() && AmountParser.CANDIDATE_RE.containsMatchIn(t)) saveCandidate(pkg, t)
                 return
             }
             if (isGroupSummary(n)) { scanActiveMerchantNotifications(120_000L); return }
@@ -139,13 +139,15 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         val p = Prefs.get(this)
         saveCandidate(sbn.packageName, text)
 
-        val amount = parseAmount(text)
+        val amount = AmountParser.parse(text)
         if (amount == null) {
             saveStatus("Ditolak: nominal tidak ditemukan pada notifikasi merchant")
             return
         }
 
-        val keys = (p.getString("keyword", "") ?: "")
+        // Kalimat & kata kunci mengikuti profil merchant pengirim.
+        val prof = Prefs.profileFor(this, sbn.packageName) ?: Prefs.Profile(sbn.packageName)
+        val keys = prof.keyword
             .split(Regex("[,;\\n]")).map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
         if (keys.isNotEmpty()) {
             val low = text.lowercase(Locale.ROOT)
@@ -181,8 +183,8 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             .putLong("lastAmountAt", now)
             .apply()
 
-        val prefix = p.getString("prefix", "Pembayaran diterima") ?: ""
-        val suffix = p.getString("suffix", "Matur nuwun kak") ?: ""
+        val prefix = prof.prefix
+        val suffix = prof.suffix
         val say = "$prefix $amount rupiah. $suffix".trim()
         if (!ready) {
             pendingSpeech.addLast(say)
@@ -191,7 +193,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         } else {
             speakNow(say)
             addHistory(amount, sbn.packageName, "diucapkan", text)
-            saveStatus("Diucapkan (${Prefs.merchantLabel(sbn.packageName)}): $say")
+            saveStatus("Diucapkan (${Prefs.label(this, sbn.packageName)}): $say")
         }
     }
 
@@ -242,19 +244,20 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
             if (a != null) { foundAmount = a; break }
         }
         val amount = foundAmount ?: fallback
-        val p = Prefs.get(this)
-        val prefix = p.getString("prefix", "Pembayaran diterima") ?: ""
-        val suffix = p.getString("suffix", "Matur nuwun kak") ?: ""
+        val prof = Prefs.profiles(this).firstOrNull()
+        val prefix = prof?.prefix ?: "Pembayaran diterima"
+        val suffix = prof?.suffix ?: "Matur nuwun kak"
         val say = "$prefix $amount rupiah. $suffix".trim()
         if (ready) speakNow(say) else pendingSpeech.addLast(say)
-        return if (foundAmount != null) "Diambil dari notifikasi Merchant BCA yang ada: Rp $amount"
+        return if (foundAmount != null) "Diambil dari notifikasi merchant yang ada: Rp $amount"
         else "Tidak ada notifikasi merchant aktif, memakai nominal cadangan: Rp $amount"
     }
 
-    fun replay(amount: Long) {
-        val p = Prefs.get(this)
-        val prefix = p.getString("prefix", "Pembayaran diterima") ?: ""
-        val suffix = p.getString("suffix", "Matur nuwun kak") ?: ""
+    /** Ucapkan ulang nominal dari riwayat, memakai profil merchant asal bila ada. */
+    fun replay(amount: Long, pkg: String? = null) {
+        val prof = pkg?.let { Prefs.profileFor(this, it) } ?: Prefs.profiles(this).firstOrNull()
+        val prefix = prof?.prefix ?: "Pembayaran diterima"
+        val suffix = prof?.suffix ?: "Matur nuwun kak"
         val say = "$prefix $amount rupiah. $suffix".trim()
         if (ready) speakNow(say) else pendingSpeech.addLast(say)
     }
@@ -378,11 +381,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
 
     // ---------------------------------------------------------------- util
 
-    private fun configuredPackages(): List<String> {
-        val raw = Prefs.get(this).getString("pkg", Prefs.DEFAULT_PKG) ?: ""
-        val list = raw.split(Regex("[,;\\n]")).map { it.trim() }.filter { it.isNotEmpty() }
-        return if (list.isEmpty()) listOf(Prefs.DEFAULT_PKG) else list
-    }
+    private fun configuredPackages(): List<String> = Prefs.activePackages(this)
 
     private fun isConfiguredMerchant(pkg: String): Boolean =
         pkg != packageName && pkg in configuredPackages()
@@ -471,29 +470,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         postStatusBanner()
     }
 
-    private fun parseAmount(s: String): Long? {
-        val m = AMOUNT_RE.find(s)
-        if (m != null) return amountValue(m.groupValues[1], m.groupValues[2])
-
-        val low = s.lowercase(Locale.ROOT)
-        if (PAY_WORDS.none { low.contains(it) }) return null
-
-        val m2 = THOUSANDS_RE.find(s)
-        if (m2 != null) return amountValue(m2.groupValues[1], "")
-        val m3 = LABELED_RE.find(s) ?: return null
-        return amountValue(m3.groupValues[1], "")
-    }
-
-    private fun amountValue(raw: String, unit: String): Long? {
-        val noDecimal = raw.trimEnd('.', ',').replace(DECIMAL_RE, "")
-        val n = noDecimal.filter { it.isDigit() }.toLongOrNull() ?: return null
-        val mult = when (unit.lowercase(Locale.ROOT)) {
-            "jt", "juta" -> 1_000_000L
-            "rb", "ribu" -> 1_000L
-            else -> 1L
-        }
-        return n * mult
-    }
+    private fun parseAmount(s: String): Long? = AmountParser.parse(s)
 
     companion object {
         private const val TAG = "NotifSpeaker"
@@ -503,16 +480,5 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         /** true bila sistem Android sedang menyambungkan listener ini */
         @Volatile var connected = false
         @Volatile var instance: NotifService? = null
-
-        private val AMOUNT_RE =
-            Regex("""(?:Rp\.?|IDR)\s*([0-9][0-9.,]*)\s*(ribu|rb|juta|jt)?""", RegexOption.IGNORE_CASE)
-        private val CANDIDATE_RE = Regex("""(?:Rp\.?|IDR)\s*[0-9]""", RegexOption.IGNORE_CASE)
-        private val THOUSANDS_RE = Regex("""(?<![0-9.,])([0-9]{1,3}(?:[.,][0-9]{3})+)(?![0-9.,])""")
-        private val LABELED_RE =
-            Regex("""(?:sebesar|nominal|total|jumlah)\D{0,20}([0-9]{4,9})(?![0-9])""", RegexOption.IGNORE_CASE)
-        private val DECIMAL_RE = Regex("""[.,][0-9]{1,2}$""")
-        private val PAY_WORDS = listOf(
-            "pembayaran", "transaksi", "berhasil", "diterima", "masuk", "qris", "nominal", "sebesar"
-        )
     }
 }

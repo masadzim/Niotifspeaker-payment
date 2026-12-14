@@ -1,6 +1,7 @@
 package id.notifspeaker
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.Context
 import android.media.AudioAttributes
@@ -25,8 +26,11 @@ import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -56,11 +60,11 @@ class MainActivity : Activity() {
     private val cRed = 0xFFDC2626.toInt()
 
     // ------------------------------------------------------------------ view
-    private lateinit var etPkg: EditText
     private lateinit var etKey: EditText
     private lateinit var etPrefix: EditText
     private lateinit var etSuffix: EditText
     private lateinit var etNominal: EditText
+    private lateinit var etManualPkg: EditText
     private lateinit var tvStatus: TextView
     private lateinit var tvSeen: TextView
     private lateinit var tvLast: TextView
@@ -70,10 +74,25 @@ class MainActivity : Activity() {
     private lateinit var pillListener: TextView
     private lateinit var btnSave: TextView
     private lateinit var btnEdit: TextView
-    private lateinit var linkUseLast: TextView
     private lateinit var historyBox: LinearLayout
     private lateinit var healthBox: LinearLayout
     private lateinit var recapBox: LinearLayout
+    private lateinit var profileChips: LinearLayout
+    private lateinit var tvEditorTitle: TextView
+    private lateinit var btnProfileEnabled: TextView
+    private lateinit var btnAddMerchant: TextView
+    private lateinit var btnRemoveMerchant: TextView
+    private lateinit var btnAddManual: TextView
+    private lateinit var tvShiftTitle: TextView
+    private lateinit var tvShiftAmount: TextView
+    private lateinit var tvShiftDetail: TextView
+    private lateinit var btnShift: TextView
+    private lateinit var btnShareShift: TextView
+
+    /** Draf profil merchant selama layar terbuka; baru ditulis saat Simpan. */
+    private val draftProfiles = ArrayList<Prefs.Profile>()
+    private var selectedPkg: String? = null
+
     private var seekDedupe: SeekBar? = null
     private val dedupeChips = ArrayList<Pair<Int, TextView>>()
     private var pendingDedupe = 15
@@ -108,6 +127,7 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = 0 // ikon status bar terang di atas header gelap
 
         val p = Prefs.get(this)
+        draftProfiles.addAll(Prefs.profiles(this))
         pendingBoost = p.getBoolean("boostEnabled", false)
         pendingBoostPct = p.getInt("boostPercent", 100).coerceIn(50, 100)
         val root = LinearLayout(this).apply {
@@ -130,8 +150,7 @@ class MainActivity : Activity() {
         col.addView(buildStatusCard())
         col.addView(buildHealthCard())
         col.addView(buildRecapCard())
-        col.addView(buildSourceCard(p))
-        col.addView(buildSpeechCard(p))
+        col.addView(buildSourceCard())
         col.addView(buildDedupeCard(p))
         col.addView(buildBoosterCard())
         col.addView(buildTestCard(p))
@@ -145,6 +164,7 @@ class MainActivity : Activity() {
 
         pendingDedupe = p.getInt("dedupeSeconds", 15).coerceIn(0, 60)
         setDedupe(pendingDedupe)
+        selectProfile(draftProfiles.firstOrNull()?.pkg ?: Prefs.DEFAULT_PKG)
         setEditing(false)
         maybeRequestNotificationPermission()
 
@@ -272,10 +292,29 @@ class MainActivity : Activity() {
 
     private fun buildRecapCard(): View {
         val c = card("Rekap transaksi")
+
+        tvShiftTitle = text("", 11.5f, cFaint, bold = true).apply {
+            letterSpacing = 0.06f
+            setPadding(0, dp(12), 0, 0)
+        }
+        c.addView(tvShiftTitle)
+        tvShiftAmount = text("Rp 0  •  0 trx", 23f, cInk, bold = true).apply {
+            setPadding(0, dp(3), 0, 0)
+        }
+        c.addView(tvShiftAmount)
+        tvShiftDetail = text("", 12f, cMuted).apply { setPadding(0, dp(3), 0, 0) }
+        c.addView(tvShiftDetail)
+
+        btnShift = actionButton("Mulai shift", primary = true) { toggleShift() }
+        c.addView(btnShift)
+
         recapBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         c.addView(recapBox, topMargin(4))
-        c.addView(actionButton("Bagikan rekap CSV", primary = false) { shareRecapCsv() })
-        c.addView(hintText("Rekap menghitung transaksi yang diucapkan/diantrekan; duplikat tidak dihitung. Riwayat tersimpan hingga 500 transaksi."))
+
+        btnShareShift = actionButton("Bagikan CSV shift", primary = false) { shareRecapCsv(shiftOnly = true) }
+        c.addView(btnShareShift)
+        c.addView(actionButton("Bagikan CSV semua riwayat", primary = false) { shareRecapCsv(shiftOnly = false) })
+        c.addView(hintText("Shift dihitung sejak tombol Mulai shift ditekan. Duplikat tidak dihitung. Riwayat tersimpan hingga 500 transaksi."))
         return c
     }
 
@@ -346,14 +385,12 @@ class MainActivity : Activity() {
                 else -> "Siap"
             }, Intent("com.android.settings.TTS_SETTINGS")))
         healthBox.addView(healthRow(installed == pkgs.size, "Aplikasi merchant",
-            "$installed dari ${pkgs.size} paket terpasang: " + pkgs.joinToString(", ") { Prefs.merchantLabel(it) }))
+            "$installed dari ${pkgs.size} paket terpasang: " + pkgs.joinToString(", ") { Prefs.label(this, it) }))
     }
 
     private fun configuredPackages(): List<String> {
-        val raw = if (::etPkg.isInitialized) etPkg.text.toString()
-            else Prefs.get(this).getString("pkg", Prefs.DEFAULT_PKG) ?: Prefs.DEFAULT_PKG
-        val list = raw.split(Regex("[,;\\n]")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        return if (list.isEmpty()) listOf(Prefs.DEFAULT_PKG) else list
+        if (draftProfiles.isNotEmpty()) return draftProfiles.map { it.pkg }
+        return Prefs.profiles(this).map { it.pkg }
     }
 
     private data class Tx(val ts: Long, val amount: Long, val pkg: String, val status: String, val detail: String)
@@ -367,6 +404,33 @@ class MainActivity : Activity() {
         if (!::recapBox.isInitialized) return
         recapBox.removeAllViews()
         val valid = transactions(raw).filter { it.status == "diucapkan" || it.status == "diantrekan" }
+        val p = Prefs.get(this)
+        val active = p.getBoolean("shiftActive", false)
+        val now = System.currentTimeMillis()
+        val start = p.getLong("shiftStart", 0L)
+        val lastStart = p.getLong("lastShiftStart", 0L)
+        val lastEnd = p.getLong("lastShiftEnd", 0L)
+        val shift = when {
+            active && start > 0 -> valid.filter { it.ts >= start }
+            !active && lastStart > 0 && lastEnd > 0 -> valid.filter { it.ts in lastStart..lastEnd }
+            else -> emptyList()
+        }
+
+        tvShiftTitle.text = when {
+            active -> "SHIFT AKTIF • MULAI " + timeOf(start)
+            lastStart > 0 && lastEnd > 0 -> "SHIFT TERAKHIR • " + timeOf(lastStart) + "–" + timeOf(lastEnd)
+            else -> "BELUM ADA SHIFT"
+        }
+        tvShiftAmount.text = "Rp " + group(shift.sumOf { it.amount }) + "  •  " + shift.size + " trx"
+        tvShiftDetail.text = when {
+            active -> "Berjalan " + duration(now - start) + " • tutup shift setelah outlet tutup"
+            lastStart > 0 && lastEnd > 0 -> "Durasi " + duration(lastEnd - lastStart) + " • mulai shift baru untuk hari berikutnya"
+            else -> "Tekan Mulai shift saat mulai berjualan"
+        }
+        btnShift.text = if (active) "Tutup shift" else "Mulai shift"
+        btnShareShift.isEnabled = shift.isNotEmpty()
+        btnShareShift.alpha = if (shift.isNotEmpty()) 1f else 0.45f
+
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }
@@ -383,6 +447,7 @@ class MainActivity : Activity() {
                 13.5f, cAccent, bold = true))
             recapBox.addView(row)
         }
+        recapBox.addView(fieldLabel("Ringkasan harian"))
         summary("Hari ini", today)
         summary("Semua riwayat", valid)
         val byMerchant = today.groupBy { it.pkg }.entries.sortedByDescending { e -> e.value.sumOf { it.amount } }
@@ -392,79 +457,320 @@ class MainActivity : Activity() {
             })
         } else {
             recapBox.addView(fieldLabel("Per merchant hari ini"))
-            for ((pkg, list) in byMerchant) summary(Prefs.merchantLabel(pkg), list)
+            for ((pkg, list) in byMerchant) summary(Prefs.label(this, pkg), list)
         }
     }
 
-    private fun shareRecapCsv() {
+    private fun toggleShift() {
+        val p = Prefs.get(this)
+        if (p.getBoolean("shiftActive", false)) {
+            val start = p.getLong("shiftStart", 0L)
+            val end = System.currentTimeMillis()
+            val rows = shiftTransactions(start, end)
+            p.edit()
+                .putBoolean("shiftActive", false)
+                .putLong("lastShiftStart", start)
+                .putLong("lastShiftEnd", end)
+                .apply()
+            toast("Shift ditutup • Rp " + group(rows.sumOf { it.amount }) + " • " + rows.size + " trx")
+        } else {
+            p.edit()
+                .putBoolean("shiftActive", true)
+                .putLong("shiftStart", System.currentTimeMillis())
+                .apply()
+            toast("Shift dimulai")
+        }
+        renderHistory()
+    }
+
+    private fun shiftTransactions(start: Long, end: Long): List<Tx> {
+        if (start <= 0L || end <= 0L) return emptyList()
         val raw = Prefs.get(this).getString("history", "") ?: ""
-        val rows = transactions(raw)
-        if (rows.isEmpty()) { toast("Belum ada riwayat untuk dibagikan"); return }
+        return transactions(raw).filter {
+            (it.status == "diucapkan" || it.status == "diantrekan") && it.ts in start..end
+        }
+    }
+
+    private fun shareRecapCsv(shiftOnly: Boolean) {
+        val p = Prefs.get(this)
+        val raw = p.getString("history", "") ?: ""
+        val rows: List<Tx>
+        val title: String
+        if (shiftOnly) {
+            val active = p.getBoolean("shiftActive", false)
+            val start = if (active) p.getLong("shiftStart", 0L) else p.getLong("lastShiftStart", 0L)
+            val end = if (active) System.currentTimeMillis() else p.getLong("lastShiftEnd", 0L)
+            rows = shiftTransactions(start, end)
+            title = "Rekap shift Notif Speaker"
+        } else {
+            rows = transactions(raw)
+            title = "Rekap semua transaksi Notif Speaker"
+        }
+        if (rows.isEmpty()) { toast("Belum ada transaksi pada periode ini"); return }
         fun esc(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val csv = buildString {
+            appendLine("# " + title)
+            appendLine("# Dibuat, " + fmt.format(Date(System.currentTimeMillis())))
+            appendLine("# Total, Rp " + group(rows.sumOf { it.amount }) + ", " + rows.size + " transaksi")
             appendLine("waktu,nominal,merchant,paket,status,teks")
             for (tx in rows) {
-                appendLine(listOf(fmt.format(Date(tx.ts)), tx.amount.toString(), Prefs.merchantLabel(tx.pkg),
+                appendLine(listOf(fmt.format(Date(tx.ts)), tx.amount.toString(), Prefs.label(this@MainActivity, tx.pkg),
                     tx.pkg, tx.status, tx.detail).joinToString(",") { esc(it) })
             }
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/csv"
-            putExtra(Intent.EXTRA_SUBJECT, "Rekap Notif Speaker")
+            putExtra(Intent.EXTRA_SUBJECT, title)
             putExtra(Intent.EXTRA_TEXT, csv)
         }
         try { startActivity(Intent.createChooser(intent, "Bagikan rekap CSV")) }
         catch (e: Exception) { toast("Tidak ada aplikasi untuk membagikan CSV") }
     }
 
-    private fun buildSourceCard(p: android.content.SharedPreferences): View {
-        val c = card("Sumber transaksi")
-        c.addView(fieldLabel("Paket aplikasi merchant (multi-merchant)"))
-        etPkg = input(p.getString("pkg", Prefs.DEFAULT_PKG) ?: Prefs.DEFAULT_PKG, "contoh: " + Prefs.DEFAULT_PKG)
-        c.addView(etPkg)
+    private fun duration(ms: Long): String {
+        if (ms <= 0L) return "0 mnt"
+        val totalMin = ms / 60_000L
+        val h = totalMin / 60L
+        val m = totalMin % 60L
+        return if (h > 0) "$h jam $m mnt" else "$m mnt"
+    }
 
-        linkUseLast = text("Tambahkan paket dari notifikasi terakhir", 12.5f, cAccent, bold = true).apply {
-            setPadding(0, dp(8), 0, 0)
+    private fun buildSourceCard(): View {
+        val c = card("Merchant & profil")
+
+        profileChips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(profileChips)
+        }
+        c.addView(chipScroll, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+
+        tvEditorTitle = text("", 13f, 0xFF475569.toInt(), bold = true).apply {
+            setPadding(0, dp(14), 0, 0)
+        }
+        c.addView(tvEditorTitle)
+
+        btnProfileEnabled = text("", 12f, cAccent, bold = true).apply {
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                val lp = Prefs.get(this@MainActivity).getString("lastPkg", "") ?: ""
-                if (lp.isEmpty()) {
-                    toast("Belum ada notifikasi yang tertangkap")
-                } else {
-                    val current = etPkg.text.toString().split(Regex("[,;\\n]"))
-                        .map { it.trim() }.filter { it.isNotEmpty() }
-                    if (lp in current) {
-                        toast("Paket sudah ada: $lp")
-                    } else {
-                        etPkg.setText((current + lp).joinToString(", "))
-                        toast("Paket ditambahkan: $lp")
-                    }
+                if (!editing) { toast("Tekan Ubah pengaturan dulu"); return@setOnClickListener }
+                val pkg = selectedPkg ?: return@setOnClickListener
+                commitEditor()
+                val i = draftProfiles.indexOfFirst { it.pkg == pkg }
+                if (i >= 0) {
+                    draftProfiles[i] = draftProfiles[i].copy(enabled = !draftProfiles[i].enabled)
+                    renderProfiles()
                 }
             }
         }
-        c.addView(linkUseLast)
+        c.addView(btnProfileEnabled, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(8) })
 
-        c.addView(fieldLabel("Kata kunci (opsional, pisahkan koma)"))
-        etKey = input(p.getString("keyword", "") ?: "", "contoh: diterima,masuk,qris")
+        c.addView(fieldLabel("Kata kunci merchant ini (opsional, pisahkan koma)"))
+        etKey = input("", "contoh: diterima,masuk,qris")
         c.addView(etKey)
-        c.addView(hintText("Pisahkan beberapa paket merchant dengan koma. Kosongkan kata kunci bila semua notifikasi berisi nominal Rp boleh dibacakan."))
-        return c
-    }
 
-    private fun buildSpeechCard(p: android.content.SharedPreferences): View {
-        val c = card("Kalimat suara")
         c.addView(fieldLabel("Kalimat awal"))
-        etPrefix = input(p.getString("prefix", "Pembayaran diterima") ?: "", "contoh: Pembayaran diterima")
+        etPrefix = input("", "contoh: Pembayaran diterima")
         c.addView(etPrefix)
 
         c.addView(fieldLabel("Kalimat penutup (greeting)"))
-        etSuffix = input(p.getString("suffix", "Matur nuwun kak") ?: "", "contoh: Matur nuwun kak")
+        etSuffix = input("", "contoh: Matur nuwun kak")
         c.addView(etSuffix)
 
-        c.addView(hintText("Contoh hasil: “Pembayaran diterima 15000 rupiah. Matur nuwun kak”."))
+        c.addView(hintText("Kosongkan kata kunci bila semua notifikasi berisi nominal Rp dari merchant ini boleh dibacakan. Contoh hasil: “Pembayaran diterima 15000 rupiah. Matur nuwun kak”."))
+
+        btnAddMerchant = actionButton("Tambah aplikasi merchant", primary = false) { showMerchantPicker() }
+        c.addView(btnAddMerchant)
+        btnRemoveMerchant = actionButton("Hapus merchant terpilih", primary = false) {
+            val pkg = selectedPkg
+            when {
+                pkg == null -> toast("Pilih merchant dulu")
+                draftProfiles.size <= 1 -> toast("Minimal satu merchant harus tersisa")
+                else -> {
+                    draftProfiles.removeAll { it.pkg == pkg }
+                    selectedPkg = null
+                    selectProfile(draftProfiles.first().pkg)
+                    toast("Merchant dihapus")
+                }
+            }
+        }
+        c.addView(btnRemoveMerchant)
+
+        c.addView(fieldLabel("Tambah paket manual (bila tidak muncul di daftar aplikasi)"))
+        val manualRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        etManualPkg = input("", "contoh: com.bca.msb").apply {
+            layoutParams = LinearLayout.LayoutParams(0, WRAP).apply { weight = 1f }
+        }
+        manualRow.addView(etManualPkg)
+        btnAddManual = text("Tambah", 13f, cAccent, bold = true).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true
+            isFocusable = true
+            background = ripple(0xFFE7EEFC.toInt(), 12)
+            setOnClickListener { addManualPackage() }
+        }
+        manualRow.addView(btnAddManual, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
+        c.addView(manualRow, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
         return c
+    }
+
+    // ------------------------------------------------------------------ profil merchant
+
+    private fun renderProfiles() {
+        if (!::profileChips.isInitialized) return
+        profileChips.removeAllViews()
+        for (prof in draftProfiles) {
+            val on = prof.pkg == selectedPkg
+            val chip = text(
+                (if (prof.enabled) "" else "○ ") + Prefs.label(this, prof.pkg),
+                12f, if (on) Color.WHITE else cAccent, bold = true
+            ).apply {
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = rounded(if (on) cAccent else 0xFFEFF3FA.toInt(), 999)
+                isClickable = true
+                isFocusable = true
+                alpha = if (prof.enabled) 1f else 0.62f
+                setOnClickListener {
+                    if (editing) selectProfile(prof.pkg)
+                    else toast("Tekan Ubah pengaturan untuk memilih merchant")
+                }
+            }
+            profileChips.addView(chip, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(6) })
+        }
+        val prof = draftProfiles.firstOrNull { it.pkg == selectedPkg }
+        tvEditorTitle.text = if (prof == null) "Pilih merchant untuk mengatur kalimatnya"
+        else "Atur: " + Prefs.label(this, prof.pkg)
+        val enabled = prof?.enabled == true
+        btnProfileEnabled.text = if (enabled) "● Aktif" else "○ Nonaktif"
+        btnProfileEnabled.setTextColor(if (enabled) 0xFF15803D.toInt() else 0xFFB45309.toInt())
+        btnProfileEnabled.background = rounded(
+            if (enabled) 0xFFE7F8EE.toInt() else 0xFFFEF3C7.toInt(), 999
+        )
+        btnProfileEnabled.visibility = if (prof == null) View.GONE else View.VISIBLE
+    }
+
+    private fun selectProfile(pkg: String) {
+        if (selectedPkg != pkg) commitEditor()
+        val prof = draftProfiles.firstOrNull { it.pkg == pkg } ?: return
+        selectedPkg = pkg
+        etKey.setText(prof.keyword)
+        etPrefix.setText(prof.prefix)
+        etSuffix.setText(prof.suffix)
+        renderProfiles()
+    }
+
+    /** Simpan isi kolom ke profil yang sedang dipilih (belum ditulis ke penyimpanan). */
+    private fun commitEditor() {
+        val pkg = selectedPkg ?: return
+        if (!::etKey.isInitialized) return
+        val i = draftProfiles.indexOfFirst { it.pkg == pkg }
+        if (i < 0) return
+        draftProfiles[i] = draftProfiles[i].copy(
+            keyword = etKey.text.toString().trim(),
+            prefix = etPrefix.text.toString().trim(),
+            suffix = etSuffix.text.toString().trim()
+        )
+    }
+
+    private fun addManualPackage() {
+        if (!editing) { toast("Tekan Ubah pengaturan dulu"); return }
+        val pkg = etManualPkg.text.toString().trim()
+        if (pkg.isEmpty()) { toast("Isi nama paket dulu"); return }
+        if (!pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) {
+            toast("Format paket tidak valid, contoh: com.bca.msb")
+            return
+        }
+        if (draftProfiles.any { it.pkg == pkg }) {
+            toast("Paket sudah ada")
+            selectProfile(pkg)
+            return
+        }
+        commitEditor()
+        draftProfiles.add(Prefs.Profile(pkg))
+        etManualPkg.setText("")
+        selectProfile(pkg)
+        toast(if (Prefs.isInstalled(this, pkg)) "Paket ditambahkan" else "Paket ditambahkan (belum terpasang di HP ini)")
+    }
+
+    private fun showMerchantPicker() {
+        if (!editing) { toast("Tekan Ubah pengaturan dulu"); return }
+        val pm = packageManager
+        val found = LinkedHashMap<String, String>()
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        try {
+            for (ri in pm.queryIntentActivities(launcher, 0)) {
+                val pkg = ri.activityInfo.packageName
+                if (pkg == packageName) continue
+                found[pkg] = ri.loadLabel(pm).toString()
+            }
+        } catch (e: Exception) {
+            // abaikan, masih ada daftar paket dikenal di bawah
+        }
+        for (pkg in KNOWN_MERCHANTS) {
+            if (Prefs.isInstalled(this, pkg)) found.putIfAbsent(pkg, Prefs.label(this, pkg))
+        }
+        val lastPkg = Prefs.get(this).getString("lastPkg", "") ?: ""
+        if (lastPkg.isNotEmpty()) found.putIfAbsent(lastPkg, Prefs.label(this, lastPkg))
+
+        if (found.isEmpty()) { toast("Tidak ada aplikasi yang bisa dipilih"); return }
+        val items = found.entries.sortedWith(
+            compareBy({ merchantRank(it.key, it.value) }, { it.value.lowercase(Locale.ROOT) })
+        )
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = items.size
+            override fun getItem(position: Int) = items[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val e = items[position]
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(20), dp(10), dp(20), dp(10))
+                }
+                val icon = ImageView(this@MainActivity)
+                try { icon.setImageDrawable(pm.getApplicationIcon(e.key)) } catch (ex: Exception) { }
+                row.addView(icon, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(14) })
+                val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                val added = draftProfiles.any { it.pkg == e.key }
+                col.addView(text(e.value, 14.5f, cInk, bold = true))
+                col.addView(text(
+                    e.key + if (added) "  •  sudah ditambahkan" else "",
+                    11.5f, if (added) cGreen else cFaint
+                ).apply { setPadding(0, dp(2), 0, 0) })
+                row.addView(col, LinearLayout.LayoutParams(0, WRAP).apply { weight = 1f })
+                return row
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pilih aplikasi merchant")
+            .setAdapter(adapter) { d, which ->
+                d.dismiss()
+                val e = items[which]
+                if (draftProfiles.any { it.pkg == e.key }) {
+                    toast("Sudah ada: " + e.value)
+                    selectProfile(e.key)
+                } else {
+                    commitEditor()
+                    draftProfiles.add(Prefs.Profile(e.key))
+                    selectProfile(e.key)
+                    toast("Ditambahkan: " + e.value)
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    /** Urutkan daftar: aplikasi pembayaran dikenal lebih dulu. */
+    private fun merchantRank(pkg: String, label: String): Int {
+        if (pkg in KNOWN_MERCHANTS) return 0
+        val low = label.lowercase(Locale.ROOT)
+        return if (PAY_APP_WORDS.any { low.contains(it) }) 1 else 2
     }
 
     private fun buildDedupeCard(p: android.content.SharedPreferences): View {
@@ -627,7 +933,7 @@ class MainActivity : Activity() {
     /** Mode lihat: kolom dikunci dan tombol Simpan dimatikan sampai pengguna menekan "Ubah". */
     private fun setEditing(on: Boolean) {
         editing = on
-        for (et in listOf(etPkg, etKey, etPrefix, etSuffix, etNominal)) {
+        for (et in listOf(etKey, etPrefix, etSuffix, etNominal, etManualPkg)) {
             et.isEnabled = on
             et.alpha = if (on) 1f else 0.62f
         }
@@ -640,9 +946,14 @@ class MainActivity : Activity() {
             chip.isFocusable = on
             chip.alpha = if (on) 1f else 0.55f
         }
-        linkUseLast.isClickable = on
-        linkUseLast.isFocusable = on
-        linkUseLast.alpha = if (on) 1f else 0.5f
+        for (v in listOf(btnAddMerchant, btnRemoveMerchant)) {
+            v.isClickable = on
+            v.isFocusable = on
+            v.alpha = if (on) 1f else 0.45f
+        }
+        btnAddManual.isClickable = on
+        btnAddManual.isFocusable = on
+        btnAddManual.alpha = if (on) 1f else 0.45f
         seekBoost?.let {
             it.isEnabled = on
             it.alpha = if (on) 1f else 0.45f
@@ -659,14 +970,11 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ aksi
     private fun save() {
         if (!editing) return
+        commitEditor()
+        if (draftProfiles.isEmpty()) { toast("Tambahkan minimal satu aplikasi merchant"); return }
         val p = Prefs.get(this)
-        val pkg = configuredPackages().joinToString(", ")
-        etPkg.setText(pkg)
+        Prefs.saveProfiles(this, draftProfiles)
         p.edit()
-            .putString("pkg", pkg)
-            .putString("keyword", etKey.text.toString())
-            .putString("prefix", etPrefix.text.toString())
-            .putString("suffix", etSuffix.text.toString())
             .putString("testAmount", etNominal.text.toString().filter { it.isDigit() }.ifEmpty { "15000" })
             .putInt("dedupeSeconds", pendingDedupe)
             .putBoolean("boostEnabled", pendingBoost)
@@ -859,7 +1167,7 @@ class MainActivity : Activity() {
             }
             val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             left.addView(text("Rp " + group(amount), 15.5f, cInk, bold = true))
-            left.addView(text(Prefs.merchantLabel(f[2]) + " • " + detail, 11.5f, cFaint).apply {
+            left.addView(text(Prefs.label(this, f[2]) + " • " + detail, 11.5f, cFaint).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dp(2), 0, 0)
@@ -881,7 +1189,7 @@ class MainActivity : Activity() {
             row.isFocusable = true
             row.setOnClickListener {
                 val svc = NotifService.instance
-                if (svc != null) { svc.replay(amount); toast("Mengucapkan ulang Rp " + group(amount)) }
+                if (svc != null) { svc.replay(amount, f[2]); toast("Mengucapkan ulang Rp " + group(amount)) }
                 else toast("Listener belum terhubung")
             }
             historyBox.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -1020,5 +1328,23 @@ class MainActivity : Activity() {
         private const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         private const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
         private const val REQ_NOTIF = 77
+
+        /** Aplikasi pembayaran/merchant yang ditampilkan lebih dulu di daftar. */
+        private val KNOWN_MERCHANTS = listOf(
+            "com.bca.msb",
+            "com.bca",
+            "com.bca.mybca.omni.android",
+            "id.dana",
+            "com.gojek.gopay",
+            "ovo.id",
+            "com.shopee.id",
+            "id.co.bankbkemobile.digital",
+            "com.linkaja.android",
+            "id.co.bri.brimo"
+        )
+
+        private val PAY_APP_WORDS = listOf(
+            "merchant", "kasir", "qris", "bayar", "payment", "pay", "pos", "bank", "dompet"
+        )
     }
 }

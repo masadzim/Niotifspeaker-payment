@@ -1,6 +1,29 @@
-# Notif Speaker 2.3
+# Notif Speaker 2.4
 
-Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
+Membacakan nominal pembayaran dari notifikasi aplikasi merchant (default
+Merchant BCA, `com.bca.msb`).
+
+## Perubahan 2.4
+- **Profil per merchant**: setiap aplikasi merchant punya kata kunci, kalimat
+  awal, dan kalimat penutup sendiri. Merchant bisa dinonaktifkan sementara tanpa
+  dihapus. Pengaturan lama otomatis dimigrasikan menjadi profil pertama.
+- **Pemilih merchant dari aplikasi terpasang**: tombol *Tambah aplikasi merchant*
+  membuka daftar aplikasi di HP (ikon + nama + paket). Aplikasi pembayaran/QRIS
+  muncul lebih dulu. Paket yang tidak muncul di daftar tetap bisa ditambah manual.
+- **Rekap per shift**: tombol *Mulai shift* / *Tutup shift* menghitung total dan
+  jumlah transaksi sejak shift dibuka, plus durasi shift. Shift terakhir tetap
+  ditampilkan setelah ditutup.
+- **CSV terpisah**: *Bagikan CSV shift* (hanya transaksi shift aktif/terakhir)
+  dan *Bagikan CSV semua riwayat*. Berkas CSV memuat baris ringkasan total.
+- **Unit test**: 10 pengujian untuk pengurai nominal (Rp, ribuan, "rb"/"juta",
+  teks RemoteViews) dan format profil merchant, dijalankan otomatis di CI.
+- **Rilis otomatis**: push tag `v*` (mis. `v2.4`) menerbitkan GitHub Release berisi
+  APK, selain artifact Actions yang tetap ada.
+- **Kunci tanda tangan tidak lagi di repo**: APK ditandatangani dari GitHub
+  Secrets (`KEYSTORE_BASE64`, `NOTIF_KEYSTORE_PASSWORD`, `NOTIF_KEY_ALIAS`,
+  `NOTIF_KEY_PASSWORD`). Kuncinya tetap sama seperti versi sebelumnya, jadi update
+  bisa dipasang menimpa tanpa uninstall.
+- `versionCode` 15.
 
 ## Perubahan 2.3
 - **Multi-merchant**: beberapa paket aplikasi merchant dapat didaftarkan sekaligus
@@ -80,11 +103,19 @@ Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
 ## Cara build APK
 1. Buat repo GitHub baru, upload ISI folder ini (bukan folder luarnya) sehingga
    `.github/`, `app/`, `build.gradle.kts` ada di root repo.
-2. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
-3. Setelah hijau, unduh artifact **NotifSpeaker-v2.3-apk** -> unzip -> `app-debug.apk`.
+2. Buat **kunci tanda tangan** (sekali saja) lalu simpan sebagai Secrets repo:
+   - `KEYSTORE_BASE64` = isi `base64 -w0 app/debug.keystore`
+   - `NOTIF_KEYSTORE_PASSWORD`, `NOTIF_KEY_ALIAS`, `NOTIF_KEY_PASSWORD`
+   Kunci yang dipakai sekarang **sama** dengan versi 2.3, jadi APK baru tetap
+   bisa dipasang menimpa tanpa uninstall. Simpan salinan kunci di tempat aman;
+   bila hilang, update hanya bisa lewat uninstall.
+3. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
+   Unit test dijalankan sebelum APK dibuat.
+4. Unduh artifact **NotifSpeaker-v2.4-apk** -> unzip -> `app-debug.apk`,
+   atau ambil dari halaman **Releases** bila push tag `v2.4`.
 
-APK memakai `app/debug.keystore` yang tetap, jadi build berikutnya bisa dipasang
-menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
+Untuk build lokal, letakkan kunci di `app/debug.keystore` (sudah masuk
+`.gitignore`, tidak ikut ter-commit).
 
 ## Cara pakai
 1. Pasang APK. Buka app.
@@ -95,9 +126,15 @@ menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
 5. Pengaturan terkunci saat aplikasi dibuka: tekan **Ubah pengaturan** dulu,
    ubah nilainya, lalu **Simpan pengaturan** (tombol simpan otomatis mati lagi
    setelah tersimpan).
-6. Atur **Jeda anti-duplikat** sesuai kebutuhan (default 15 detik).
-7. Bila suara kurang keras: aktifkan **Booster volume**, atur kekuatan, lalu
+6. Di kartu **Merchant & profil**, ketuk **Tambah aplikasi merchant** dan pilih
+   aplikasi dari daftar. Atur kata kunci serta kalimat awal/penutup khusus
+   merchant tersebut, lalu simpan.
+7. Atur **Jeda anti-duplikat** sesuai kebutuhan (default 15 detik).
+8. Bila suara kurang keras: aktifkan **Booster volume**, atur kekuatan, lalu
    simpan. Volume alarm akan dinaikkan saat bicara dan dikembalikan otomatis.
-8. Izinkan notifikasi saat diminta agar **banner status senyap** tampil.
-9. Kirim 1 transaksi QRIS. Kartu **Status terakhir** dan **Riwayat transaksi**
-   langsung menampilkan hasilnya.
+9. Izinkan notifikasi saat diminta agar **banner status senyap** tampil.
+10. Saat mulai berjualan, tekan **Mulai shift** di kartu **Rekap transaksi**.
+    Setelah outlet tutup, tekan **Tutup shift**; total shift tersimpan dan bisa
+    dibagikan lewat **Bagikan CSV shift**.
+11. Kirim 1 transaksi QRIS. Kartu **Status terakhir** dan **Riwayat transaksi**
+    langsung menampilkan hasilnya. Ketuk baris riwayat untuk mengucapkan ulang.
