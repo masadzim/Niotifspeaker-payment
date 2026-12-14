@@ -1,6 +1,11 @@
 package id.notifspeaker
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.PowerManager
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Calendar
 import java.util.Locale
 
 /**
@@ -66,6 +72,8 @@ class MainActivity : Activity() {
     private lateinit var btnEdit: TextView
     private lateinit var linkUseLast: TextView
     private lateinit var historyBox: LinearLayout
+    private lateinit var healthBox: LinearLayout
+    private lateinit var recapBox: LinearLayout
     private var seekDedupe: SeekBar? = null
     private val dedupeChips = ArrayList<Pair<Int, TextView>>()
     private var pendingDedupe = 15
@@ -120,6 +128,8 @@ class MainActivity : Activity() {
         scroll.addView(col)
 
         col.addView(buildStatusCard())
+        col.addView(buildHealthCard())
+        col.addView(buildRecapCard())
         col.addView(buildSourceCard(p))
         col.addView(buildSpeechCard(p))
         col.addView(buildDedupeCard(p))
@@ -140,6 +150,12 @@ class MainActivity : Activity() {
 
         tts = TextToSpeech(this) { s ->
             if (s == TextToSpeech.SUCCESS) {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 val r = tts?.setLanguage(Locale("id", "ID"))
                 ttsLangOk = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
                 ttsReady = true
@@ -245,13 +261,170 @@ class MainActivity : Activity() {
         return c
     }
 
+
+    private fun buildHealthCard(): View {
+        val c = card("Kesehatan & keandalan")
+        healthBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(healthBox, topMargin(4))
+        c.addView(hintText("Ketuk baris bermasalah untuk membuka pengaturan terkait. Pemeriksaan diperbarui otomatis."))
+        return c
+    }
+
+    private fun buildRecapCard(): View {
+        val c = card("Rekap transaksi")
+        recapBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(recapBox, topMargin(4))
+        c.addView(actionButton("Bagikan rekap CSV", primary = false) { shareRecapCsv() })
+        c.addView(hintText("Rekap menghitung transaksi yang diucapkan/diantrekan; duplikat tidak dihitung. Riwayat tersimpan hingga 500 transaksi."))
+        return c
+    }
+
+    private fun healthRow(ok: Boolean, label: String, detail: String, intent: Intent? = null): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+            if (intent != null) {
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { open(intent) }
+            }
+        }
+        row.addView(text(if (ok) "●" else "○", 16f, if (ok) cGreen else cRed, bold = true),
+            LinearLayout.LayoutParams(dp(24), WRAP))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(label, 13.5f, cInk, bold = true))
+        col.addView(text(detail, 11.5f, cMuted).apply { setPadding(0, dp(2), 0, 0) })
+        row.addView(col, LinearLayout.LayoutParams(0, WRAP).apply { weight = 1f })
+        if (intent != null) row.addView(text("›", 20f, cFaint))
+        return row
+    }
+
+    private fun renderHealth() {
+        if (!::healthBox.isInitialized) return
+        healthBox.removeAllViews()
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val bannerOk = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val alarmVol = audio?.getStreamVolume(AudioManager.STREAM_ALARM) ?: 0
+        val alarmMax = audio?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: 0
+        val boost = Prefs.get(this).getBoolean("boostEnabled", false)
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val dndOk = nm == null || nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL ||
+            nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        val pkgs = configuredPackages()
+        val installed = pkgs.count { pkg ->
+            try { packageManager.getPackageInfo(pkg, 0); true } catch (e: Exception) { false }
+        }
+        healthBox.addView(healthRow(accessEnabled(), "Akses notifikasi",
+            if (accessEnabled()) "Aktif" else "Belum aktif — ketuk untuk mengaktifkan",
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+        healthBox.addView(healthRow(NotifService.connected, "Listener terhubung",
+            if (NotifService.connected) "Terhubung ke sistem" else "Belum terhubung — matikan lalu hidupkan akses notifikasi",
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+        healthBox.addView(healthRow(batteryOk, "Optimasi baterai",
+            if (batteryOk) "Tidak dibatasi" else "Masih dibatasi — aplikasi bisa dimatikan sistem",
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)))
+        healthBox.addView(healthRow(bannerOk, "Banner status",
+            if (bannerOk) "Izin notifikasi aktif" else "Izin notifikasi belum diberikan",
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)))
+        healthBox.addView(healthRow(alarmVol > 0 || boost, "Volume alarm",
+            when {
+                alarmVol > 0 -> "$alarmVol dari $alarmMax"
+                boost -> "0, tetapi booster volume aktif"
+                else -> "0 dan booster mati — suara tidak akan terdengar"
+            }, Intent(Settings.ACTION_SOUND_SETTINGS)))
+        healthBox.addView(healthRow(dndOk, "Mode Jangan Ganggu",
+            if (dndOk) "Tidak menghalangi" else "Aktif — periksa pengecualian alarm/TTS",
+            Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)))
+        healthBox.addView(healthRow(ttsReady && ttsLangOk, "Suara bahasa Indonesia",
+            when {
+                !ttsReady -> "Mesin TTS belum siap"
+                !ttsLangOk -> "Bahasa Indonesia belum terpasang"
+                else -> "Siap"
+            }, Intent("com.android.settings.TTS_SETTINGS")))
+        healthBox.addView(healthRow(installed == pkgs.size, "Aplikasi merchant",
+            "$installed dari ${pkgs.size} paket terpasang: " + pkgs.joinToString(", ") { Prefs.merchantLabel(it) }))
+    }
+
+    private fun configuredPackages(): List<String> {
+        val raw = if (::etPkg.isInitialized) etPkg.text.toString()
+            else Prefs.get(this).getString("pkg", Prefs.DEFAULT_PKG) ?: Prefs.DEFAULT_PKG
+        val list = raw.split(Regex("[,;\\n]")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return if (list.isEmpty()) listOf(Prefs.DEFAULT_PKG) else list
+    }
+
+    private data class Tx(val ts: Long, val amount: Long, val pkg: String, val status: String, val detail: String)
+
+    private fun transactions(raw: String): List<Tx> = raw.split("\n").filter { it.isNotBlank() }.mapNotNull { line ->
+        val f = line.split("\t")
+        if (f.size < 5) null else Tx(f[0].toLongOrNull() ?: 0L, f[1].toLongOrNull() ?: 0L, f[2], f[3], f[4])
+    }
+
+    private fun renderRecap(raw: String) {
+        if (!::recapBox.isInitialized) return
+        recapBox.removeAllViews()
+        val valid = transactions(raw).filter { it.status == "diucapkan" || it.status == "diantrekan" }
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        val today = valid.filter { it.ts >= cal.timeInMillis }
+        fun summary(label: String, list: List<Tx>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            row.addView(text(label, 13.5f, cInk, bold = true),
+                LinearLayout.LayoutParams(0, WRAP).apply { weight = 1f })
+            row.addView(text("Rp " + group(list.sumOf { it.amount }) + "  •  " + list.size + " trx",
+                13.5f, cAccent, bold = true))
+            recapBox.addView(row)
+        }
+        summary("Hari ini", today)
+        summary("Semua riwayat", valid)
+        val byMerchant = today.groupBy { it.pkg }.entries.sortedByDescending { e -> e.value.sumOf { it.amount } }
+        if (byMerchant.isEmpty()) {
+            recapBox.addView(text("Belum ada transaksi valid hari ini.", 12.5f, cFaint).apply {
+                setPadding(0, dp(6), 0, dp(2))
+            })
+        } else {
+            recapBox.addView(fieldLabel("Per merchant hari ini"))
+            for ((pkg, list) in byMerchant) summary(Prefs.merchantLabel(pkg), list)
+        }
+    }
+
+    private fun shareRecapCsv() {
+        val raw = Prefs.get(this).getString("history", "") ?: ""
+        val rows = transactions(raw)
+        if (rows.isEmpty()) { toast("Belum ada riwayat untuk dibagikan"); return }
+        fun esc(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val csv = buildString {
+            appendLine("waktu,nominal,merchant,paket,status,teks")
+            for (tx in rows) {
+                appendLine(listOf(fmt.format(Date(tx.ts)), tx.amount.toString(), Prefs.merchantLabel(tx.pkg),
+                    tx.pkg, tx.status, tx.detail).joinToString(",") { esc(it) })
+            }
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, "Rekap Notif Speaker")
+            putExtra(Intent.EXTRA_TEXT, csv)
+        }
+        try { startActivity(Intent.createChooser(intent, "Bagikan rekap CSV")) }
+        catch (e: Exception) { toast("Tidak ada aplikasi untuk membagikan CSV") }
+    }
+
     private fun buildSourceCard(p: android.content.SharedPreferences): View {
         val c = card("Sumber transaksi")
-        c.addView(fieldLabel("Paket aplikasi merchant"))
+        c.addView(fieldLabel("Paket aplikasi merchant (multi-merchant)"))
         etPkg = input(p.getString("pkg", Prefs.DEFAULT_PKG) ?: Prefs.DEFAULT_PKG, "contoh: " + Prefs.DEFAULT_PKG)
         c.addView(etPkg)
 
-        linkUseLast = text("Pakai paket dari notifikasi terakhir", 12.5f, cAccent, bold = true).apply {
+        linkUseLast = text("Tambahkan paket dari notifikasi terakhir", 12.5f, cAccent, bold = true).apply {
             setPadding(0, dp(8), 0, 0)
             isClickable = true
             isFocusable = true
@@ -260,8 +433,14 @@ class MainActivity : Activity() {
                 if (lp.isEmpty()) {
                     toast("Belum ada notifikasi yang tertangkap")
                 } else {
-                    etPkg.setText(lp)
-                    toast("Paket diisi: $lp")
+                    val current = etPkg.text.toString().split(Regex("[,;\\n]"))
+                        .map { it.trim() }.filter { it.isNotEmpty() }
+                    if (lp in current) {
+                        toast("Paket sudah ada: $lp")
+                    } else {
+                        etPkg.setText((current + lp).joinToString(", "))
+                        toast("Paket ditambahkan: $lp")
+                    }
                 }
             }
         }
@@ -270,7 +449,7 @@ class MainActivity : Activity() {
         c.addView(fieldLabel("Kata kunci (opsional, pisahkan koma)"))
         etKey = input(p.getString("keyword", "") ?: "", "contoh: diterima,masuk,qris")
         c.addView(etKey)
-        c.addView(hintText("Kosongkan bila semua notifikasi berisi nominal Rp boleh dibacakan."))
+        c.addView(hintText("Pisahkan beberapa paket merchant dengan koma. Kosongkan kata kunci bila semua notifikasi berisi nominal Rp boleh dibacakan."))
         return c
     }
 
@@ -481,7 +660,7 @@ class MainActivity : Activity() {
     private fun save() {
         if (!editing) return
         val p = Prefs.get(this)
-        val pkg = etPkg.text.toString().trim().ifEmpty { Prefs.DEFAULT_PKG }
+        val pkg = configuredPackages().joinToString(", ")
         etPkg.setText(pkg)
         p.edit()
             .putString("pkg", pkg)
@@ -525,7 +704,10 @@ class MainActivity : Activity() {
                         Toast.LENGTH_LONG
                     ).show()
                 }
-                tts?.speak(say, TextToSpeech.QUEUE_FLUSH, null, "test")
+                val params = Bundle().apply {
+                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+                    }
+                    tts?.speak(say, TextToSpeech.QUEUE_FLUSH, params, "test")
             }
         }
         handler.postDelayed({ refreshStatus(); maybeRenderHistory(force = true) }, 1200)
@@ -585,6 +767,7 @@ class MainActivity : Activity() {
         }
         tvLast.setTextColor(if (lp.isEmpty()) cFaint else cMuted)
         updateBannerLine()
+        renderHealth()
     }
 
     private fun updateBannerLine() {
@@ -648,6 +831,7 @@ class MainActivity : Activity() {
 
     private fun renderHistory(raw: String) {
         lastHistoryRaw = raw
+        renderRecap(raw)
         historyBox.removeAllViews()
         val lines = raw.split("\n").filter { it.isNotBlank() }.take(12)
         if (lines.isEmpty()) {
@@ -675,7 +859,7 @@ class MainActivity : Activity() {
             }
             val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             left.addView(text("Rp " + group(amount), 15.5f, cInk, bold = true))
-            left.addView(text(detail, 11.5f, cFaint).apply {
+            left.addView(text(Prefs.merchantLabel(f[2]) + " • " + detail, 11.5f, cFaint).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dp(2), 0, 0)
@@ -693,6 +877,13 @@ class MainActivity : Activity() {
                 gravity = Gravity.END
             })
             row.addView(right, LinearLayout.LayoutParams(WRAP, WRAP))
+            row.isClickable = true
+            row.isFocusable = true
+            row.setOnClickListener {
+                val svc = NotifService.instance
+                if (svc != null) { svc.replay(amount); toast("Mengucapkan ulang Rp " + group(amount)) }
+                else toast("Listener belum terhubung")
+            }
             historyBox.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
         }
     }

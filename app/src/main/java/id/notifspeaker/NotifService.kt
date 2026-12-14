@@ -146,7 +146,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         }
 
         val keys = (p.getString("keyword", "") ?: "")
-            .split(",").map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+            .split(Regex("[,;\\n]")).map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
         if (keys.isNotEmpty()) {
             val low = text.lowercase(Locale.ROOT)
             if (keys.none { low.contains(it) }) {
@@ -191,7 +191,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         } else {
             speakNow(say)
             addHistory(amount, sbn.packageName, "diucapkan", text)
-            saveStatus("Diucapkan: $say")
+            saveStatus("Diucapkan (${Prefs.merchantLabel(sbn.packageName)}): $say")
         }
     }
 
@@ -211,7 +211,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         ).joinToString("\t")
         val old = (p.getString("history", "") ?: "")
             .split("\n").filter { it.isNotEmpty() }
-        p.edit().putString("history", (listOf(record) + old).take(30).joinToString("\n")).apply()
+        p.edit().putString("history", (listOf(record) + old).take(500).joinToString("\n")).apply()
     }
 
     private fun scanActiveMerchantNotifications(maxAgeMs: Long) {
@@ -249,6 +249,14 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
         if (ready) speakNow(say) else pendingSpeech.addLast(say)
         return if (foundAmount != null) "Diambil dari notifikasi Merchant BCA yang ada: Rp $amount"
         else "Tidak ada notifikasi merchant aktif, memakai nominal cadangan: Rp $amount"
+    }
+
+    fun replay(amount: Long) {
+        val p = Prefs.get(this)
+        val prefix = p.getString("prefix", "Pembayaran diterima") ?: ""
+        val suffix = p.getString("suffix", "Matur nuwun kak") ?: ""
+        val say = "$prefix $amount rupiah. $suffix".trim()
+        if (ready) speakNow(say) else pendingSpeech.addLast(say)
     }
 
     private fun speakNow(text: String) {
@@ -372,7 +380,7 @@ class NotifService : NotificationListenerService(), TextToSpeech.OnInitListener 
 
     private fun configuredPackages(): List<String> {
         val raw = Prefs.get(this).getString("pkg", Prefs.DEFAULT_PKG) ?: ""
-        val list = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val list = raw.split(Regex("[,;\\n]")).map { it.trim() }.filter { it.isNotEmpty() }
         return if (list.isEmpty()) listOf(Prefs.DEFAULT_PKG) else list
     }
 

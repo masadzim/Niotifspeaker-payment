@@ -1,6 +1,21 @@
-# Notif Speaker 2.2
+# Notif Speaker 2.3
 
 Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
+
+## Perubahan 2.3
+- **Multi-merchant**: beberapa paket aplikasi merchant dapat didaftarkan sekaligus
+  (pisahkan dengan koma), misalnya Merchant BCA dan aplikasi pembayaran lain.
+  Paket dari notifikasi terakhir bisa ditambahkan tanpa menghapus paket lama.
+  Riwayat dan status menampilkan nama merchant sumber transaksi.
+- **Rekap transaksi**: total dan jumlah transaksi hari ini, semua riwayat, serta
+  rincian per merchant hari ini. Duplikat tidak dihitung. Rekap dapat dibagikan
+  sebagai CSV. Riwayat tersimpan hingga 500 transaksi (sebelumnya 30).
+- **Kesehatan & keandalan**: kartu pemeriksaan akses notifikasi, koneksi listener,
+  optimasi baterai, izin banner, volume alarm/booster, mode Jangan Ganggu,
+  kesiapan TTS bahasa Indonesia, dan aplikasi merchant terpasang. Baris bermasalah
+  dapat diketuk untuk membuka pengaturan terkait.
+- Ketuk baris riwayat untuk mengucapkan ulang nominal transaksi.
+- `versionCode` 14.
 
 ## Perubahan 2.2
 - **Banner status senyap**: notifikasi permanen yang tidak berbunyi, menampilkan
@@ -66,7 +81,7 @@ Membacakan nominal pembayaran dari notifikasi Merchant BCA (`com.bca.msb`).
 1. Buat repo GitHub baru, upload ISI folder ini (bukan folder luarnya) sehingga
    `.github/`, `app/`, `build.gradle.kts` ada di root repo.
 2. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
-3. Setelah hijau, unduh artifact **NotifSpeaker-v2.2-apk** -> unzip -> `app-debug.apk`.
+3. Setelah hijau, unduh artifact **NotifSpeaker-v2.3-apk** -> unzip -> `app-debug.apk`.
 
 APK memakai `app/debug.keystore` yang tetap, jadi build berikutnya bisa dipasang
 menimpa versi ini. (Dari versi 1.3 atau lebih lama: uninstall dulu SEKALI.)
