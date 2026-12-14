@@ -9,8 +9,8 @@ android {
         applicationId = "id.notifspeaker"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "2.4"
+        versionCode = 16
+        versionName = "2.4.1"
     }
     // Kunci tanda tangan TIDAK disimpan di repo. Di CI kunci ditulis dari GitHub
     // Secrets (KEYSTORE_BASE64) ke app/debug.keystore; untuk build lokal, simpan

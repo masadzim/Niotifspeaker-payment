@@ -221,7 +221,7 @@ class MainActivity : Activity() {
         h.addView(text("Pembayaran Masuk", 27f, Color.WHITE, bold = true).apply {
             setPadding(0, dp(6), 0, 0)
         })
-        h.addView(text("Nominal BCA Merchant langsung diucapkan", 12.5f, 0xFFC7D5F5.toInt()).apply {
+        h.addView(text("Nominal pembayaran Merchant langsung diucapkan", 12.5f, 0xFFC7D5F5.toInt()).apply {
             setPadding(0, dp(4), 0, 0)
         })
 

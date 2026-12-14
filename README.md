@@ -1,7 +1,12 @@
-# Notif Speaker 2.4
+# Notif Speaker 2.4.1
 
 Membacakan nominal pembayaran dari notifikasi aplikasi merchant (default
 Merchant BCA, `com.bca.msb`).
+
+## Perubahan 2.4.1
+- Subjudul header diganti menjadi "Nominal pembayaran Merchant langsung diucapkan"
+  (tanpa menyebut BCA, karena merchant bisa lebih dari satu).
+- `versionCode` 16.
 
 ## Perubahan 2.4
 - **Profil per merchant**: setiap aplikasi merchant punya kata kunci, kalimat
@@ -111,8 +116,8 @@ Merchant BCA, `com.bca.msb`).
    bila hilang, update hanya bisa lewat uninstall.
 3. Buka tab **Actions** -> workflow **Build APK** (jalan otomatis saat push).
    Unit test dijalankan sebelum APK dibuat.
-4. Unduh artifact **NotifSpeaker-v2.4-apk** -> unzip -> `app-debug.apk`,
-   atau ambil dari halaman **Releases** bila push tag `v2.4`.
+4. Unduh artifact **NotifSpeaker-v2.4.1-apk** -> unzip -> `app-debug.apk`,
+   atau ambil dari halaman **Releases** bila push tag `v2.4.1`.
 
 Untuk build lokal, letakkan kunci di `app/debug.keystore` (sudah masuk
 `.gitignore`, tidak ikut ter-commit).
