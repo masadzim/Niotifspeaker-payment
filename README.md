@@ -117,6 +117,12 @@ Merchant BCA, `com.bca.msb`).
 Untuk build lokal, letakkan kunci di `app/debug.keystore` (sudah masuk
 `.gitignore`, tidak ikut ter-commit).
 
+## Catatan antivirus
+Karena APK dipasang manual (sideload) dan memakai izin Akses Notifikasi, Avast
+atau antivirus lain bisa menampilkannya sebagai "aplikasi mencurigakan". Ini
+positif palsu; pilih **Batal/Keep**, lalu tambahkan pengecualian bila perlu.
+Jangan pasang APK dari sumber selain repo/Release ini.
+
 ## Cara pakai
 1. Pasang APK. Buka app.
 2. Ketuk **Aktifkan akses notifikasi** → hidupkan "Notif Speaker" di Akses Notifikasi.
